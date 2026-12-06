@@ -28,6 +28,18 @@ var adminDashboardHTML string
 //go:embed static/login.html
 var adminLoginHTML string
 
+//go:embed static/favicon.png
+var faviconPNG []byte
+
+func serveFavicon(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Content-Length", strconv.Itoa(len(faviconPNG)))
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(faviconPNG)
+	}
+}
+
 // handleAdminDashboard serves the single-page admin UI. It requires an admin
 // session; the page itself talks to the JSON /admin/* endpoints in the browser
 // so the server never mixes HTML into the API.

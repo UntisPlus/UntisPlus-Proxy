@@ -163,7 +163,7 @@ func (p *Proxy) handleRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>` + title + `</title>
+	_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>` + title + `</title><link rel="icon" type="image/png" sizes="48x48" href="/favicon.png">
 <style>
 :root{color-scheme:light;--bg:#f3f5f7;--panel:#ffffff;--border:#d9e0e8;--text:#1f2937;--muted:#5b6778;--accent:#ff9800;--accent-dark:#ef6c00}
 *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1rem;background:linear-gradient(180deg,#fffaf3 0%,#f3f5f7 35%,#f3f5f7 100%);color:var(--text);font-family:"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif}

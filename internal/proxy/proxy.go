@@ -317,7 +317,7 @@ func (p *Proxy) schoolAdmitted(school string) bool {
 // school from the dashboard.
 func (p *Proxy) gateSchools(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/") {
+		if r.URL.Path == "/favicon.png" || r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -648,6 +648,7 @@ const contentSecurityPolicy = "default-src 'self'; img-src 'self' data:; " +
 func (p *Proxy) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", p.handleRoot)
+	mux.HandleFunc("GET /favicon.png", serveFavicon)
 	mux.HandleFunc("GET /setup", p.handleSetupPublic)
 	mux.HandleFunc("/WebUntis/jsonrpc.do", p.handleJSONRPC)
 	mux.HandleFunc("/WebUntis/jsonrpc_intern.do", p.handleJSONRPCIntern)

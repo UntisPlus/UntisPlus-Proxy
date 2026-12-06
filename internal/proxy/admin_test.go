@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -14,6 +15,30 @@ import (
 	"untis-proxy/internal/store"
 	"untis-proxy/internal/untis"
 )
+
+func TestPublicFavicon(t *testing.T) {
+	p, _ := newTestProxy(t)
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		w := httptest.NewRecorder()
+		p.Handler().ServeHTTP(w, httptest.NewRequest(method, "/favicon.png", nil))
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/png" {
+			t.Fatalf("%s favicon: status %d, type %s", method, w.Code, w.Header().Get("Content-Type"))
+		}
+		if method == http.MethodHead {
+			if w.Body.Len() != 0 {
+				t.Fatal("HEAD unexpectedly returned a body")
+			}
+			continue
+		}
+		image, err := png.Decode(w.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size := image.Bounds().Size(); size.X != 48 || size.Y != 48 {
+			t.Fatalf("unexpected icon dimensions: %v", size)
+		}
+	}
+}
 
 func newTestProxy(t *testing.T) (*Proxy, *store.Store) {
 	t.Helper()
