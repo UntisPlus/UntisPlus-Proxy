@@ -464,6 +464,8 @@ type LinkedPerson struct {
 	ID          int64  `json:"id"`
 	Type        int64  `json:"type"`
 	DisplayName string `json:"displayName"`
+	ClassID     int64  `json:"classId,omitempty"`
+	ClassName   string `json:"className,omitempty"`
 }
 
 type PersonInfo struct {
@@ -517,9 +519,8 @@ func (c *Client) PersonInfo(school, cookie string) (*PersonInfo, error) {
 						PersonID int64 `json:"personId"`
 						IsAdmin  *bool `json:"isAdmin"`
 						Persons  []struct {
-							ID          int64  `json:"id"`
-							Type        int64  `json:"type"`
-							DisplayName string `json:"displayName"`
+							LinkedPerson
+							KlasseID int64 `json:"klasseId"`
 						} `json:"persons"`
 						Email string `json:"email"`
 					} `json:"user"`
@@ -534,7 +535,14 @@ func (c *Client) PersonInfo(school, cookie string) (*PersonInfo, error) {
 			if persons != nil {
 				info.LinkedPersons = make([]LinkedPerson, 0, len(persons))
 				for _, person := range persons {
-					info.LinkedPersons = append(info.LinkedPersons, LinkedPerson{ID: person.ID, Type: person.Type, DisplayName: person.DisplayName})
+					linked := person.LinkedPerson
+					if linked.ClassID <= 0 {
+						linked.ClassID = person.KlasseID
+					}
+					if linked.ClassID <= 0 && linked.ID > 0 && linked.ID == info.PersonID && linked.Type == 5 {
+						linked.ClassID = info.ClassID
+					}
+					info.LinkedPersons = append(info.LinkedPersons, linked)
 				}
 			}
 			for i, p := range persons {

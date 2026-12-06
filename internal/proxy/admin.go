@@ -1189,6 +1189,25 @@ func (p *Proxy) adminTokens(w http.ResponseWriter, r *http.Request, parts []stri
 
 func (p *Proxy) adminSchools(w http.ResponseWriter, r *http.Request, parts []string) {
 	switch {
+	case r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "cleanup":
+		var req struct {
+			Schools []string `json:"schools"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil || len(req.Schools) == 0 {
+			badRequest(w, "choose at least one school")
+			return
+		}
+		removed, err := p.store.CleanUnusedSchools(p.opts.School, req.Schools)
+		if err != nil {
+			writeJSONError(w, 500, "could not clean up schools")
+			return
+		}
+		for _, name := range removed {
+			p.forgetSchool(name)
+			p.audit(r, name, "school.cleanup", name, "")
+		}
+		p.writeJSON(w, map[string]any{"removed": removed})
+		return
 	case r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "settings":
 		var req struct {
 			AllowNew *bool `json:"allowNew"`
@@ -1412,21 +1431,34 @@ func (p *Proxy) adminSchools(w http.ResponseWriter, r *http.Request, parts []str
 		p.writeJSON(w, map[string]any{"error": "store error"})
 		return
 	}
+	counts, err := p.store.SchoolUserCounts(p.opts.School)
+	if err != nil {
+		writeJSONError(w, 500, "could not count school accounts")
+		return
+	}
 	allowNew, err := p.store.AllowNewSchools()
 	if err != nil {
 		p.writeJSON(w, map[string]any{"error": "store error"})
 		return
 	}
 	type schoolOut struct {
-		Name      string `json:"name"`
-		AddedAt   int64  `json:"addedAt"`
-		LastSeen  int64  `json:"lastSeen"`
-		Blocked   bool   `json:"blocked"`
-		Anonymous bool   `json:"anonymous"`
+		Name            string `json:"name"`
+		AddedAt         int64  `json:"addedAt"`
+		LastSeen        int64  `json:"lastSeen"`
+		Blocked         bool   `json:"blocked"`
+		Anonymous       bool   `json:"anonymous"`
+		UserCount       int    `json:"userCount"`
+		IncompleteCount int    `json:"incompleteCount"`
+		CleanupEligible bool   `json:"cleanupEligible"`
 	}
 	out := make([]schoolOut, 0, len(schools))
 	for _, sc := range schools {
-		out = append(out, schoolOut{sc.Name, sc.AddedAt.Unix(), sc.LastSeen.Unix(), sc.Blocked, sc.Anonymous})
+		count := counts[strings.ToLower(strings.TrimSpace(sc.Name))]
+		out = append(out, schoolOut{
+			Name: sc.Name, AddedAt: sc.AddedAt.Unix(), LastSeen: sc.LastSeen.Unix(), Blocked: sc.Blocked,
+			Anonymous: sc.Anonymous, UserCount: count.Total, IncompleteCount: count.Incomplete,
+			CleanupEligible: !strings.EqualFold(strings.TrimSpace(sc.Name), strings.TrimSpace(p.opts.School)) && count.Total == count.Incomplete,
+		})
 	}
 	p.writeJSON(w, map[string]any{"schools": out, "allowNew": allowNew, "defaultSchool": p.opts.School})
 }
@@ -1996,6 +2028,11 @@ func (p *Proxy) adminRecon(w http.ResponseWriter, r *http.Request, parts []strin
 //	POST /admin/users/{u}/perm   {feature, allowed}
 //	POST /admin/users/{u}/admin  {admin: true|false}
 //	DELETE /admin/users/{u}
+type accountClass struct {
+	ID   int64  `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
 func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []string) {
 	if r.Method == http.MethodGet && len(parts) == 0 {
 		users, err := p.store.ListUsers()
@@ -2012,9 +2049,47 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 			perms[pr.Username][pr.Feature] = pr.Allowed
 		}
 		out := make([]map[string]any, 0, len(users))
+		studentClasses := map[string]map[int64]accountClass{}
+		for _, user := range users {
+			if user.PersonType != 5 || user.PersonID <= 0 {
+				continue
+			}
+			school := p.userSchool(user, p.opts.School)
+			if studentClasses[school] == nil {
+				studentClasses[school] = map[int64]accountClass{}
+			}
+			studentClasses[school][user.PersonID] = accountClass{user.ClassID, user.ClassName}
+		}
 		for _, u := range users {
 			secret, password, credentialErr := p.store.GetCredential(u.Username)
-			links, _ := p.store.AccountLinks(u.School, u.Username)
+			school := p.userSchool(u, p.opts.School)
+			links, _ := p.store.AccountLinks(school, u.Username)
+			role := p.store.LoginRoleForSchool(school, u.PersonType, links.Guardian)
+			classes := []accountClass{}
+			if role == "parent" {
+				seen := map[accountClass]bool{}
+				for _, person := range links.Persons {
+					if person.Type != 5 {
+						continue
+					}
+					class := accountClass{person.ClassID, person.ClassName}
+					saved := studentClasses[school][person.ID]
+					if class.ID <= 0 && class.Name == "" {
+						class = saved
+					} else if class.Name == "" && class.ID == saved.ID {
+						class.Name = saved.Name
+					}
+					if class.ID > 0 && class.Name == "" {
+						class.Name = p.store.ElementName(school, "CLASS", class.ID)
+					}
+					if (class.ID > 0 || class.Name != "") && !seen[class] {
+						seen[class] = true
+						classes = append(classes, class)
+					}
+				}
+			} else if u.ClassID > 0 || u.ClassName != "" {
+				classes = append(classes, accountClass{u.ClassID, u.ClassName})
+			}
 			hasSharedSecret := secret != "" || (u.Method == "key" && u.Password != "")
 			hasPassword := password != "" || (u.Method == "password" && u.Password != "")
 			out = append(out, map[string]any{
@@ -2024,6 +2099,8 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 				"personType":            u.PersonType,
 				"classId":               u.ClassID,
 				"className":             u.ClassName,
+				"classes":               classes,
+				"accountType":           role,
 				"school":                u.School,
 				"admin":                 u.Admin,
 				"displayName":           u.DisplayName,

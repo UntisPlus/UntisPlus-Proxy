@@ -277,6 +277,99 @@ func TestAdminSchools(t *testing.T) {
 	}
 }
 
+func TestAdminSchoolCleanupRechecksAccounts(t *testing.T) {
+	p, st := newTestProxy(t)
+	for _, name := range []string{"testschool", "empty-school", "partial-school", "now-active", "credential-school"} {
+		if err := st.UpsertSchool(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, user := range []*store.User{
+		{Username: "partial", School: "partial-school"},
+		{Username: "key-only", School: "credential-school"},
+	} {
+		if err := st.UpsertUser(user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.UpsertSecret("key-only", "TESTONLY"); err != nil {
+		t.Fatal(err)
+	}
+	w := adminRequest(t, p, "bob", http.MethodGet, "/admin/schools", "")
+	var list struct {
+		Schools []struct {
+			Name            string
+			UserCount       int
+			IncompleteCount int
+			CleanupEligible bool
+		}
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil {
+		t.Fatalf("school list: %d %s", w.Code, w.Body.String())
+	}
+	for _, sc := range list.Schools {
+		switch sc.Name {
+		case "partial-school":
+			if sc.UserCount != 1 || sc.IncompleteCount != 1 || !sc.CleanupEligible {
+				t.Fatalf("partial school: %+v", sc)
+			}
+		case "credential-school", "testschool":
+			if sc.CleanupEligible {
+				t.Fatalf("protected school: %+v", sc)
+			}
+		}
+	}
+	if err := st.UpsertUser(&store.User{Username: "new-student", School: "now-active", PersonType: 5, PersonID: 13}); err != nil {
+		t.Fatal(err)
+	}
+	w = adminRequest(t, p, "bob", http.MethodPost, "/admin/schools/cleanup",
+		`{"schools":["testschool","empty-school","partial-school","now-active","credential-school"]}`)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"removed":["empty-school","partial-school"]}` {
+		t.Fatalf("cleanup: %d %s", w.Code, w.Body.String())
+	}
+	if user, err := st.GetUser("partial"); err != nil || user == nil {
+		t.Fatalf("cleanup removed a user: %v", err)
+	}
+}
+
+func TestAdminUsersReportsKnownGuardianClasses(t *testing.T) {
+	p, st := newTestProxy(t)
+	for _, user := range []*store.User{
+		{Username: "parent-test", School: "testschool", PersonID: 20},
+		{Username: "child-test", School: "testschool", PersonType: 5, PersonID: 21, ClassName: "A7", ClassID: 31},
+		{Username: "other-child", School: "other-school", PersonType: 5, PersonID: 23, ClassName: "Not this school", ClassID: 33},
+	} {
+		if err := st.UpsertUser(user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SaveAccountLinks("testschool", "parent-test", 20, []byte(`[
+		{"id":21,"type":5},{"id":22,"type":5,"classId":32,"className":"B8"},{"id":23,"type":5}
+	]`)); err != nil {
+		t.Fatal(err)
+	}
+	w := adminRequest(t, p, "bob", http.MethodGet, "/admin/users", "")
+	var response struct {
+		Users []struct {
+			Username    string
+			AccountType string
+			Classes     []accountClass
+		}
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil {
+		t.Fatalf("user list: %d", w.Code)
+	}
+	for _, user := range response.Users {
+		if user.Username == "parent-test" {
+			if user.AccountType != "parent" || len(user.Classes) != 2 || user.Classes[0].Name != "A7" || user.Classes[1].Name != "B8" {
+				t.Fatalf("wrong guardian response: %+v", user)
+			}
+			return
+		}
+	}
+	t.Fatal("guardian missing from user list")
+}
+
 func TestMultiSchoolAutoRegisterAndPoolIsolation(t *testing.T) {
 	p, st := newTestProxy(t)
 

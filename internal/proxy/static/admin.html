@@ -657,7 +657,8 @@ input:not([type=checkbox]):not([type=radio]),select{min-height:38px}.help-icon{w
             <button onclick="addSchool()">Register school</button>
             <label class="row small muted" style="gap:.35rem; margin-left:.5rem"><input type="checkbox" id="allowNew" onchange="toggleAllowNew(this.checked)"> Auto-register new schools on first seen login</label>
           </div>
-          <div class="table-wrap"><table id="schools"><thead><tr><th>School</th><th>Added</th><th>Last seen</th><th>Status</th><th>Anonymous login</th><th>Actions</th></tr></thead><tbody></tbody></table></div>
+          <div class="row mb"><button class="secondary" id="cleanupSchools" onclick="cleanupUnusedSchools()" disabled>Remove unused schools</button><span id="schoolCleanupMessage" class="small muted" role="status"></span></div>
+          <div class="table-wrap"><table id="schools"><thead><tr><th>School</th><th>Users</th><th>Added</th><th>Last seen</th><th>Status</th><th>Anonymous login</th><th>Actions</th></tr></thead><tbody></tbody></table></div>
         </div>
 
         <div class="grid two mt">
@@ -1556,7 +1557,12 @@ function accountAuthenticationLabel(u){
  if(u.method==='key')return 'No reusable key saved';
  return 'None saved';
 }
-function accountTypeLabel(u){return u.accountLinks?.guardian?'Guardian · '+(u.accountLinks.persons||[]).length+' linked children':Number(u.personType)===5?'Student':([1,2].includes(Number(u.personType))?'Teacher':'Unclassified');}
+function accountType(u){return u.accountType||(u.accountLinks?.guardian?'parent':Number(u.personType)===5?'student':([1,2].includes(Number(u.personType))?'teacher':'unknown'));}
+function accountTypeLabel(u){const type=accountType(u);return type==='parent'?'Guardian'+(u.accountLinks?.guardian?' · '+(u.accountLinks.persons||[]).length+' linked children':''):({student:'Student',teacher:'Teacher',staff:'Staff',other:'Other'})[type]||'Unclassified';}
+function accountClasses(u){
+ const classes=u.classes||(u.classId||u.className?[{id:u.classId,name:u.className}]:[]);
+ return classes.length?classes.map(c=>esc(c.name||('Class '+c.id))).join(', '):'N/A';
+}
 function accountRegistrationWarnings(u){
  const issues=[];
  if(u.replayable===false)issues.push({code:'credential',title:'Background fetching unavailable',next:u.hasSharedSecret||u.hasPassword?'A reusable credential is recorded, but this account is not ready for background fetching. Check its enrolment.':'App sign-in can work with a one-time code. The server needs a reusable key or password only for background features.'});
@@ -1588,17 +1594,26 @@ async function loadUsers(refreshAccess=true){
   allUsers = d.users || [];
   renderAccountWarnings();
   const tb = $('users').querySelector('tbody'); tb.innerHTML = '';
-  for(const u of (d.users||[])){
+  const grouped=new Map(['student','teacher','parent','staff','other','unknown'].map(type=>[type,[]]));
+  for(const u of allUsers)(grouped.get(accountType(u))||grouped.get('unknown')).push(u);
+  for(const [type,accounts] of grouped){
+    if(!accounts.length)continue;
+    const heading=document.createElement('tr');
+    heading.innerHTML='<th colspan="6">'+esc(roleLabel(type))+' <span class="small muted">('+accounts.length+')</span></th>';
+    tb.appendChild(heading);
+    accounts.sort((a,b)=>(a.displayName||a.username).localeCompare(b.displayName||b.username,undefined,{sensitivity:'base'})||a.username.localeCompare(b.username));
+    for(const u of accounts){
     const tr = document.createElement('tr');
     const un = jsq(u.username);
     const accountType=accountTypeLabel(u);
     tr.innerHTML =
       '<td>'+esc(u.username)+(u.displayName?'<div class="small muted">'+esc(u.displayName)+'</div>':'')+(u.replayable===false?'<div class="small muted">Background timetable fetching unavailable</div>':'')+'</td>'+
-      '<td>'+esc(u.className||'')+(u.classId?' <span class="small muted">('+esc(u.classId)+')</span>':'')+'</td>'+
-      '<td>'+esc(u.school||'')+'</td><td>'+accountType+'</td>'+
+      '<td>'+accountClasses(u)+'</td>'+
+      '<td>'+esc(u.school||'')+'</td><td>'+esc(accountType)+'</td>'+
       '<td><button class="mini '+(u.admin?'danger':'secondary')+'" onclick="setAdmin('+un+','+(!u.admin)+')">'+(u.admin?'Administrator':'Standard')+'</button></td>'+
       '<td><button class="mini secondary" onclick="openUserAccess('+un+')">Manage access</button> <button class="mini danger" onclick="delUser('+un+')">Delete</button></td>';
     tb.appendChild(tr);
+    }
   }
   if(!(d.users||[]).length){ const tr=document.createElement('tr'); tr.innerHTML='<td colspan="6" class="empty">No users yet. Accounts appear after they sign in for the first time.</td>'; tb.appendChild(tr); }
   if(refreshAccess&&$('simpleAccessSchool')) await loadSimpleAccess();
@@ -1617,13 +1632,14 @@ async function delUser(u){ if(!confirm('Delete user '+u+'?')) return; await api(
 async function loadSchools(){
   const d = await api('GET','schools');
   schoolList = d.schools || [];
+  $('cleanupSchools').disabled=!schoolList.some(s=>s.cleanupEligible);
   const allow = $('allowNew'); if(allow) allow.checked = d.allowNew !== false;
   const def = d.defaultSchool || defaultSchool();
   const tb = $('schools').querySelector('tbody'); tb.innerHTML = '';
   for(const s of (d.schools||[])){
     const tr = document.createElement('tr');
     const n = jsq(s.name);
-    const isDefault = s.name === def;
+    const isDefault = s.name.toLowerCase() === def.toLowerCase();
     let actions = '';
     if(isDefault){
       actions = '<span class="badge ok">default</span>';
@@ -1632,6 +1648,7 @@ async function loadSchools(){
                 '<button class="mini danger" onclick="delSchool('+n+')">Remove</button>';
     }
     tr.innerHTML = '<td>'+esc(s.name)+'</td>'+
+      '<td>'+esc(s.userCount??'—')+(s.incompleteCount?'<div class="small muted">'+esc(s.incompleteCount)+' incomplete</div>':'')+'</td>'+
       '<td>'+fmtDate(s.addedAt)+'</td>'+
       '<td>'+fmtTime(s.lastSeen)+'</td>'+
       '<td>'+(s.blocked?'<span class="badge bad">blocked</span>':'<span class="badge ok">active</span>')+'</td>'+
@@ -1640,9 +1657,22 @@ async function loadSchools(){
       '<td>'+actions+'</td>';
     tb.appendChild(tr);
   }
-  if(!(d.schools||[]).length){ const tr=document.createElement('tr'); tr.innerHTML='<td colspan="6" class="empty">No schools registered yet.</td>'; tb.appendChild(tr); }
+  if(!(d.schools||[]).length){ const tr=document.createElement('tr'); tr.innerHTML='<td colspan="7" class="empty">No schools registered yet.</td>'; tb.appendChild(tr); }
   fillSchoolDatalist();
   try { renderOnboardingFlow(); } catch(e){}
+}
+async function cleanupUnusedSchools(){
+ const schools=schoolList.filter(s=>s.cleanupEligible).map(s=>s.name);
+ if(!schools.length||!confirm('Remove these school registrations with no complete accounts?\n\n'+schools.join('\n')+'\n\nUser records and stored school data will be kept.'))return;
+ const button=$('cleanupSchools'),message=$('schoolCleanupMessage');
+ button.disabled=true;
+ try{
+  const result=await api('POST','schools/cleanup',{schools});
+  if(result.error||!Array.isArray(result.removed))throw new Error(result.error||'Cleanup failed.');
+  message.textContent=result.removed.length?'Removed '+result.removed.length+' school registration'+(result.removed.length===1?'.':'s.'):'No selected schools still qualify for cleanup.';
+  await loadSchools();await renderCards();
+ }catch(e){message.textContent=e.message;}
+ finally{button.disabled=!schoolList.some(s=>s.cleanupEligible);}
 }
 async function addSchool(){ const n=($('sName').value||'').trim(); if(!n) return; await api('POST','schools/'+encodeURIComponent(n)); $('sName').value=''; log('registered school '+n); await loadSchools(); await renderCards(); }
 async function toggleAllowNew(v){ const d=await api('POST','schools/settings',{allowNew:v}); log('new-school auto-registration '+(d.allowNew?'enabled':'disabled')); await loadSchools(); await renderCards(); }

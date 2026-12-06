@@ -1,11 +1,12 @@
 name: Release
 
-# Shipping is driven by the tag, never by a local Docker daemon:
+# Stable releases are driven by tags:
 #   git tag v1.14.0 && git push origin v1.14.0
 # GitHub runs the full CI gate, builds the multi-arch image, pushes it to Docker
-# Hub and creates the GitHub release.
+# Hub and creates the GitHub release. The dev branch publishes the dev image.
 on:
   push:
+    branches: [dev]
     tags: ['v*']
 
 permissions:
@@ -25,6 +26,8 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     environment: DOCKER_TOKEN
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.sha) }}
     steps:
       - uses: actions/checkout@v7
 
@@ -41,23 +44,24 @@ jobs:
           # latest. The tag is also compiled into the binary as VERSION.
           tags: |
             type=ref,event=tag
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
+            type=raw,value=dev,enable=${{ github.ref_type == 'branch' && github.ref_name == 'dev' }}
           labels: |
             org.opencontainers.image.title=untis-proxy
-            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.version=${{ env.VERSION }}
 
-      - name: Verify tagged amd64 image
+      - name: Verify amd64 image
         uses: ./.github/actions/check-image
         with:
           architecture: amd64
-          version: ${{ github.ref_name }}
+          version: ${{ env.VERSION }}
           labels: ${{ steps.meta.outputs.labels }}
 
-      - name: Verify tagged arm64 image
+      - name: Verify arm64 image
         uses: ./.github/actions/check-image
         with:
           architecture: arm64
-          version: ${{ github.ref_name }}
+          version: ${{ env.VERSION }}
           labels: ${{ steps.meta.outputs.labels }}
 
       - name: Log in to Docker Hub
@@ -74,7 +78,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: VERSION=${{ github.ref_name }}
+          build-args: VERSION=${{ env.VERSION }}
           cache-from: |
             type=gha,scope=untisplus-image
             type=gha,scope=untisplus-arm64
@@ -83,6 +87,7 @@ jobs:
           sbom: true
 
   github-release:
+    if: github.ref_type == 'tag'
     name: Create GitHub release
     needs: publish
     permissions:

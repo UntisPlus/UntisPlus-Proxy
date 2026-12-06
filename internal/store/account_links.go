@@ -9,6 +9,8 @@ type LinkedPerson struct {
 	ID          int64  `json:"id"`
 	Type        int64  `json:"type"`
 	DisplayName string `json:"displayName"`
+	ClassID     int64  `json:"classId,omitempty"`
+	ClassName   string `json:"className,omitempty"`
 }
 type AccountLinks struct {
 	ActivePersonID int64          `json:"activePersonId"`

@@ -318,6 +318,25 @@ must(defaultSchool()==='schuldorf', 'defaultSchool() is not the running school')
   await loadUsers(false);
   must(userLoads===1&&accessLoads===0,'user refresh performed a redundant access reload');
 
+  fetch=async function(url){
+    if(url.endsWith('/users'))return jsonResponse({users:[
+      {username:'parent-test',accountType:'parent',classes:[{name:'A7'},{name:'B8'}]},
+      {username:'teacher-test',accountType:'teacher',classes:[]},
+      {username:'student-test',accountType:'student',classes:[{name:'A7'}]},
+    ]});
+    return jsonResponse({schools:[{name:'school-a',userCount:2,incompleteCount:1,cleanupEligible:false},{name:'school-b',userCount:0,incompleteCount:0,cleanupEligible:true}]});
+  };
+  const usersBody=$('users').querySelector('tbody');
+  usersBody.children=[];
+  await loadUsers(false);
+  const table=usersBody.children.map(row=>row.innerHTML).join('');
+  must(table.indexOf('Students')<table.indexOf('Teachers')&&table.indexOf('Teachers')<table.indexOf('Guardians / parents'),'users were not grouped by account type');
+  must(table.includes('A7, B8')&&table.includes('<td>N/A</td>'),'class cells lost linked classes or the empty-state label');
+  const schoolsBody=$('schools').querySelector('tbody');
+  schoolsBody.children=[];
+  await loadSchools();
+  must(schoolsBody.children.some(row=>row.innerHTML.includes('1 incomplete'))&&!$('cleanupSchools').disabled,'school counts or cleanup action missing');
+
   // Repeated clicks share the same refresh; a failure must not lock later refreshes.
   const originalRefresh = refreshDashboard;
   let releaseRefresh, refreshCalls=0;

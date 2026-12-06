@@ -201,7 +201,9 @@ docker push <your-namespace>/untisplus-proxy:<published-tag>
 A local build covers the local platform. Do not overwrite the canonical
 multi-platform `latest` with it.
 
-The canonical image is published by GitHub Actions when a version tag is pushed.
+GitHub Actions publishes the canonical versioned images when a version tag is
+pushed. The `dev` branch publishes `untisplus/untisplus-proxy:dev` after CI.
+Its status response includes the commit used for the build.
 
 ---
 
@@ -213,7 +215,7 @@ Three workflows live in `.github/workflows/`:
 |---|---|---|
 | `ci.yml` | pull requests, pushes to `main`/`dev`, and called by the release | `gofmt`, `go vet`, `go build`, the full `go test ./...` suite, the admin UI runtime check, and `go test -race` for `internal/store` and `internal/proxy` |
 | `docker.yml` | pull requests and pushes to `main`/`dev` | builds and smoke-tests the hardened image for `linux/amd64` **without pushing**, so a broken Dockerfile fails the PR instead of the release |
-| `release.yml` | tags matching `v*` | runs `ci.yml`, builds and pushes the image, then creates a GitHub release with generated notes |
+| `release.yml` | pushes to `dev` and tags matching `v*` | runs `ci.yml` and publishes the image. Version tags also create a GitHub release with generated notes. |
 
 Failures show on the pull request and in the repository's **Actions** tab. To
 make a red run block merging, enable branch protection for `main` and require
