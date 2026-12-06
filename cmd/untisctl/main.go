@@ -78,6 +78,13 @@ Commands:
                                      from the default set (existing users unaffected)
   perms default clear                give newly seen users no permissions
 
+  access groups list SCHOOL          list built-in and custom groups
+  access groups combine-preview SCHOOL ID ID...
+                                     show combined rules and conflicts
+  access groups combine SCHOOL NAME ID ID...
+                                     save a combined group without assigning it
+  access tui SCHOOL                  open the interactive permission menu
+
   anonymous list                     show the global anonymous capability matrix
   anonymous grant|revoke FEATURE     enable/disable classes|ntfy|webhooks|changes
                                      for every school (anonymous login stays
@@ -351,9 +358,16 @@ func cmdAnonymous(st *store.Store, args []string) {
 
 func cmdAccess(st *store.Store, args []string) {
 	if len(args) == 0 {
-		fatal("access requires a subcommand (anon-profile|gates|groups|effective|grants|grant|user-groups|role-defaults|person-type-roles)")
+		fatal("access requires a subcommand (tui|anon-profile|gates|groups|effective|grants|grant|user-groups|role-defaults|person-type-roles)")
 	}
 	switch args[0] {
+	case "tui":
+		if len(args) != 2 || strings.TrimSpace(args[1]) == "" {
+			fatal("access tui requires SCHOOL")
+		}
+		if err := runAccessTUI(st, strings.TrimSpace(args[1]), os.Stdin, os.Stdout); err != nil {
+			fatal("permission menu: %v", err)
+		}
 	case "anon-profile", "anon-profiles":
 		cmdAccessAnonProfile(st, args[1:])
 	case "gates":
@@ -382,6 +396,8 @@ func cmdCapGroups(st *store.Store, args []string) {
 		args = []string{"list"}
 	}
 	switch args[0] {
+	case "combine", "combine-preview":
+		cmdCombineCapGroups(st, args)
 	case "list":
 		school := ""
 		if len(args) > 1 {
@@ -395,10 +411,7 @@ func cmdCapGroups(st *store.Store, args []string) {
 			fmt.Println("no groups")
 			return
 		}
-		fmt.Printf("%-5s %-20s %-30s %s\n", "ID", "SCHOOL", "NAME", "DESCRIPTION")
-		for _, g := range groups {
-			fmt.Printf("%-5d %-20s %-30s %s\n", g.ID, g.School, g.Name, g.Description)
-		}
+		printAccessGroups(os.Stdout, groups)
 	case "show":
 		if len(args) < 2 {
 			fatal("access groups show requires GROUP_ID")
@@ -488,7 +501,7 @@ func cmdCapGroups(st *store.Store, args []string) {
 			}
 			return
 		}
-		fatal("unknown v2 groups subcommand %q (use list|show|create|delete|grant)", args[0])
+		fatal("unknown v2 groups subcommand %q (use list|show|create|combine-preview|combine|delete|grant)", args[0])
 	}
 }
 

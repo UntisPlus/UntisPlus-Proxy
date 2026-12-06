@@ -2,9 +2,54 @@ package store
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"untis-proxy/internal/access"
 )
+
+func TestReplaceRoleDefaultsIsAtomicAndSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "defaults.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	global, err := st.SavePermissionGroup(0, "", "Global baseline", "", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := st.SavePermissionGroup(0, "school", "Local extra", "", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceLocalRoleDefaults("", "student", []int64{global}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceLocalRoleDefaults("school", "student", []int64{global, local}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceLocalRoleDefaults("school", "student", []int64{local, -1}); err == nil {
+		t.Fatal("an invalid selection was accepted")
+	}
+	defaults, err := st.ListLocalRoleDefaults("school")
+	if err != nil || !slices.Equal(defaults["student"], []int64{global, local}) {
+		t.Fatalf("school selection was partially updated: %v (%v)", defaults, err)
+	}
+	if err := st.ReplaceLocalRoleDefaults("school", "student", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, err := reopened.ListRoleDefaultGroups("school", "student")
+	if err != nil || !slices.Equal(got, []int64{global}) {
+		t.Fatalf("expected only the chosen inherited group after reopening: %v (%v)", got, err)
+	}
+}
 
 func TestStarterPresetsStackOnBasic(t *testing.T) {
 	st := openTestStore(t)

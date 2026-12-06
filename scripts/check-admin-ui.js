@@ -279,18 +279,36 @@ must(defaultSchool()==='schuldorf', 'defaultSchool() is not the running school')
   must(savedGroup.grants['notify.ntfy.create']===-1&&savedGroup.grants['calendar.student.personal.mint']===1,'individual permission choices were not preserved');
   must($('permissionGroupMessage').textContent.includes('Saved'),'save feedback missing');
 
-  // Removing a school's group must never delete the inherited global row.
+  let combination=null;
+  $('groupCombinationChoices').querySelectorAll=()=>[{value:'12'},{value:'18'}];
+  $('simpleGroupName').value='';$('permissionGroupAudience').value='student';
+  fetch=async function(url,opts={}){
+    if(url.endsWith('/access/group-combination')){
+      combination=JSON.parse(opts.body);
+      return jsonResponse({grants:{'notify.ntfy.create':-1},conflicts:['notify.ntfy.create']});
+    }
+    throw new Error('Combination should only request a preview');
+  };
+  await loadGroupCombination({});
+  must(combination&&combination.school==='schuldorf'&&combination.groupIds.join(',')==='12,18','combination did not send the selected groups');
+  must($('permissionGroupId').value==='0'&&$('permissionGroupAudience').value==='','combination must start an unassigned draft');
+  must($('groupCombinationMessage').textContent.includes('Add ntfy topics'),'conflict was not displayed with its permission label');
+  must($('permissionChoices').innerHTML.includes('value="-1" selected>Block'),'combined Block was not loaded into the editor');
+
+  // Save several local defaults together while keeping the inherited rows separate.
   const defaultRequests=[];
   fetch=async function(url,opts={}){
-    defaultRequests.push({url,method:opts.method||'GET'});
-    if((opts.method||'GET')==='DELETE')return jsonResponse({ok:true});
-    return jsonResponse({roleDefaults:{student:[1]}});
+    defaultRequests.push({url,method:opts.method||'GET',body:opts.body});
+    if(opts.method==='PUT')return jsonResponse({ok:true});
+    return jsonResponse({roleDefaults:{student:url.endsWith('school=')?[1]:[12]}});
   };
   $('simpleAccessSchool').value='schuldorf';
-  window.simpleAccessGroups=[{ID:1,Name:'v2.student_base'}];
-  await toggleSimpleRoleGroup('student',77,false);
-  const deletes=defaultRequests.filter(r=>r.method==='DELETE');
-  must(deletes.length===1&&deletes[0].url.includes('school=schuldorf&'),'school default removal touched global scope');
+  window.simpleAccessGroups=[{ID:1,Name:'v2.student_base'},{ID:12,Name:'Pool'},{ID:18,Name:'Notifications'},{ID:23,Name:'v2.boosted'}];
+  await renderSimpleRoleDefaults('schuldorf',window.simpleAccessGroups);
+  must(!$('simpleRoleDefaults').innerHTML.includes('Extended timetable access'),'unused legacy preset appeared in default choices');
+  await saveSimpleRoleSelection('student','schuldorf',{closest:()=>({querySelectorAll:()=>[{value:'12'},{value:'18'}]})});
+  const savedDefaults=defaultRequests.filter(r=>r.method==='PUT');
+  must(savedDefaults.length===1&&JSON.parse(savedDefaults[0].body).school==='schuldorf'&&JSON.parse(savedDefaults[0].body).groupIds.join(',')==='12,18','defaults were not saved as one school-only selection');
   must($('simpleRoleDefaults').innerHTML.includes('disabled'),'inherited global default was rendered editable');
   must($('simpleRoleDefaults').innerHTML.includes('Shared default'),'inherited default has no explanation');
   must($('roleDefaultMessage').textContent.includes('schuldorf'),'default save feedback missing school context');

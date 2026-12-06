@@ -108,6 +108,9 @@ func (s *Store) migrateAccessData() error {
 	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, accessMigrationDoneKey).Scan(&v); err == nil && v == "1" {
 		return nil
 	}
+	if err := s.seedInitialRoleDefaults(); err != nil {
+		return err
+	}
 	log.Printf("[access] migrating v1 permissions/anonymous settings to access model")
 	if err := s.migrateV1DefaultPermsToRoleDefaults(); err != nil {
 		return err
@@ -138,6 +141,10 @@ const (
 	CapGroupPool           = "v2.pool"
 	CapGroupReconTeachers  = "v2.recon_teachers"
 	CapGroupReconRooms     = "v2.recon_rooms"
+	CapGroupCalendar       = "v2.calendar_links"
+	CapGroupPersonalTools  = "v2.personal_tools"
+	CapGroupShareTimetable = "v2.share_timetable"
+	CapGroupSavedTeacher   = "v2.saved_teacher_timetables"
 )
 
 func (s *Store) ensureBuiltinCapGroups() error {
@@ -172,6 +179,26 @@ func (s *Store) ensureBuiltinCapGroups() error {
 		}},
 		{name: CapGroupReconRooms, desc: "Reconstruct room timetables from accessible shared class timetables.", grants: []access.Grant{
 			{Capability: access.CapTimetableRoomReconstructedView, Allow: true},
+		}},
+		{name: CapGroupCalendar, desc: "Create personal and class calendar links for accessible timetables and manage your own links.", grants: []access.Grant{
+			{Capability: access.CapCalendarStudentPersonalMint, Allow: true},
+			{Capability: access.CapCalendarClassMint, Allow: true},
+			{Capability: access.CapCalendarManageOwn, Allow: true},
+		}},
+		{name: CapGroupPersonalTools, desc: "Use private homework and absence notes, and see assignments on your own timetable.", grants: []access.Grant{
+			{Capability: access.CapHomeworkOwnManage, Allow: true},
+			{Capability: access.CapAbsenceNotesOwnManage, Allow: true},
+			{Capability: access.CapEventsPersonalView, Allow: true},
+		}},
+		{name: CapGroupShareTimetable, desc: "Allow the proxy to use your timetable as a shared source.", grants: []access.Grant{
+			{Capability: access.CapPoolTimetableShare, Allow: true},
+		}},
+		{name: CapGroupSavedTeacher, desc: "Read additional timetables through an eligible saved teacher account.", grants: []access.Grant{
+			{Capability: access.CapTimetableClassBoostedRawView, Allow: true},
+			{Capability: access.CapTimetableStudentPersonalBoostedRawView, Allow: true},
+			{Capability: access.CapTimetableTeacherBoostedRawView, Allow: true},
+			{Capability: access.CapTimetableRoomBoostedRawView, Allow: true},
+			{Capability: access.CapTimetableSubjectBoostedRawView, Allow: true},
 		}},
 		{name: CapGroupStudentBase, desc: "Baseline capabilities for authenticated real student accounts", grants: []access.Grant{
 			{Capability: access.CapHomeworkOwnManage, Allow: true},
@@ -277,19 +304,27 @@ func (s *Store) ensureBuiltinCapGroups() error {
 			}
 		}
 	}
-	if id, ok, _ := s.groupIDByName("", "v2.guardian_base"); ok {
-		_ = s.ensureRoleDefaultGroup("", "parent", id, 0)
-	}
-	// Ensure base role defaults exist (idempotent).
-	if id, ok, _ := s.groupIDByName("", CapGroupStudentBase); ok {
-		_ = s.ensureRoleDefaultGroup("", string(access.RoleStudent), id, 0)
-		// Compat baseline for authenticated accounts whose person type is unknown/other.
-		_ = s.ensureRoleDefaultGroup("", string(access.RoleUnknown), id, 0)
-		_ = s.ensureRoleDefaultGroup("", string(access.RoleOther), id, 0)
-	}
-	if id, ok, _ := s.groupIDByName("", CapGroupTeacherBase); ok {
-		_ = s.ensureRoleDefaultGroup("", string(access.RoleTeacher), id, 0)
-		_ = s.ensureRoleDefaultGroup("", string(access.RoleStaff), id, 0)
+	return nil
+}
+
+func (s *Store) seedInitialRoleDefaults() error {
+	for _, entry := range []struct {
+		group string
+		roles []string
+	}{
+		{"v2.guardian_base", []string{"parent"}},
+		{CapGroupStudentBase, []string{"student", "unknown", "other"}},
+		{CapGroupTeacherBase, []string{"teacher", "staff"}},
+	} {
+		id, found, err := s.groupIDByName("", entry.group)
+		if err != nil || !found {
+			return fmt.Errorf("load default group %s: found=%t: %v", entry.group, found, err)
+		}
+		for _, role := range entry.roles {
+			if err := s.ensureRoleDefaultGroup("", role, id, 0); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -558,9 +593,13 @@ func (s *Store) DeleteCapGroup(id int64) error {
 }
 
 func (s *Store) GetCapGroup(id int64) (*CapGroup, []CapGroupGrant, error) {
+	return (accessReader{s.db}).GetCapGroup(id)
+}
+
+func (r accessReader) GetCapGroup(id int64) (*CapGroup, []CapGroupGrant, error) {
 	var g CapGroup
 	var ca, ua int64
-	err := s.db.QueryRow(`SELECT id,school,name,description,created_at,updated_at FROM cap_groups WHERE id=?`, id).
+	err := r.QueryRow(`SELECT id,school,name,description,created_at,updated_at FROM cap_groups WHERE id=?`, id).
 		Scan(&g.ID, &g.School, &g.Name, &g.Description, &ca, &ua)
 	if err == sql.ErrNoRows {
 		return nil, nil, nil
@@ -569,7 +608,7 @@ func (s *Store) GetCapGroup(id int64) (*CapGroup, []CapGroupGrant, error) {
 		return nil, nil, err
 	}
 	g.CreatedAt, g.UpdatedAt = time.Unix(ca, 0), time.Unix(ua, 0)
-	rows, err := s.db.Query(`SELECT capability,effect FROM cap_group_grants WHERE group_id=? ORDER BY capability`, id)
+	rows, err := r.Query(`SELECT capability,effect FROM cap_group_grants WHERE group_id=? ORDER BY capability`, id)
 	if err != nil {
 		return &g, nil, err
 	}
@@ -712,6 +751,58 @@ func (s *Store) SetRoleDefaultGroup(school, role string, groupID int64, priority
 
 func (s *Store) ListRoleDefaultGroups(school, role string) ([]int64, error) {
 	return (accessReader{s.db}).ListRoleDefaultGroups(school, role)
+}
+
+// ReplaceLocalRoleDefaults saves a school's complete selection atomically.
+// Inherited global groups are resolved separately.
+func (s *Store) ReplaceLocalRoleDefaults(school, role string, ids []int64) error {
+	if len(ids) > 250 {
+		return fmt.Errorf("select at most 250 groups")
+	}
+	switch role {
+	case "*", "student", "teacher", "staff", "parent", "other", "unknown":
+	default:
+		return fmt.Errorf("unsupported account type")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM role_default_groups WHERE school=? AND role=?`, school, role); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		res, err := tx.Exec(`INSERT INTO role_default_groups (school,role,group_id,priority)
+			SELECT ?,?,id,0 FROM cap_groups WHERE id=? AND school IN ('',?)`, school, role, id, school)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("group %d is unavailable in this school", id)
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ListLocalRoleDefaults(school string) (map[string][]int64, error) {
+	rows, err := s.db.Query(`SELECT d.role,d.group_id FROM role_default_groups d
+		JOIN cap_groups g ON g.id=d.group_id WHERE d.school=? AND g.school IN ('',?)
+		ORDER BY d.priority,d.group_id`, school, school)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]int64{}
+	for rows.Next() {
+		var role string
+		var id int64
+		if err := rows.Scan(&role, &id); err != nil {
+			return nil, err
+		}
+		out[role] = append(out[role], id)
+	}
+	return out, rows.Err()
 }
 
 func (r accessReader) ListRoleDefaultGroups(school, role string) ([]int64, error) {

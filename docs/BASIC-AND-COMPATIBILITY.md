@@ -43,8 +43,9 @@ powers remain separate from the person's capability baseline.
 ## Stackable permission presets
 
 The built-in presets are available under **Permissions**. Assign them to an
-individual or choose an account-type default. Use **Use as starting point** to customise
-a preset's rules. The five new presets do not alter existing assignments.
+individual or select several under **Default access by account type** and
+choose **Save defaults**. Use **Edit defaults for all schools** to change the
+shared defaults. Use **Use as starting point** to customise a preset's rules.
 
 | Preset | Access it adds |
 | --- | --- |
@@ -53,10 +54,42 @@ a preset's rules. The five new presets do not alter existing assignments.
 | **Pool** | Browse and read accessible shared class timetables. Sharing your own timetable requires its own grant. |
 | **Recon Teachers** | Read teacher timetables reconstructed from accessible shared classes. Combine with Pool for shared class access. |
 | **Recon Rooms** | Read room timetables reconstructed from accessible shared classes. Combine with Pool for shared class access. |
+| **Calendar links** | Create personal or class calendar links and manage your own links. |
+| **Personal tools** | Manage your own homework completion and absence notes, and see assigned personal events. |
+| **Share timetable** | Let the proxy use your timetable as a shared data source. |
+| **Timetables through a saved teacher** | Read additional timetables through an eligible saved teacher account. |
 
-**Extended timetable access** retains the existing permissions for reading
-additional timetables through an eligible saved teacher account. The existing
-combined **Reconstructed timetables** group also remains available.
+Previously assigned built-in bundles are marked **Legacy** in the default
+editor. Use the smaller presets for new assignments. Existing legacy grants
+continue until you update the relevant default or person assignment.
+
+### Combine groups and manage them from a terminal
+
+In **Permissions**, open **Combine groups**, select the source groups, and
+choose **Combine into a new group**. Review the copied rules, name the group,
+and save it. A Block wins when a source group allows the same permission that
+another blocks. The editor lists these conflicts so you can change the draft
+before saving.
+
+The combined group has its own rules. Future edits to a source group do not
+change the copy. Source groups and their assignments are preserved. A person's
+direct rules and existing account-type defaults still apply at their usual
+priority when you assign the combined group.
+
+From the proxy host, use the same database as the running server. Replace
+the database path, school, and group IDs with your own:
+
+```sh
+untisctl -db /data/untis.db access groups list SCHOOL
+untisctl -db /data/untis.db access groups combine-preview SCHOOL 12 18
+untisctl -db /data/untis.db access groups combine SCHOOL "Calendar and notices" 12 18
+untisctl -db /data/untis.db access tui SCHOOL
+```
+
+The CLI creates an unassigned group. The interactive menu can list and inspect
+groups, combine them with a preview, and manage direct assignments to a person.
+The dashboard still supports reviewing an account's effective permissions and
+choosing groups that people inherit by account type.
 
 Private additions now have independent capabilities:
 

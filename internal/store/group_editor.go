@@ -2,10 +2,69 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"untis-proxy/internal/access"
 )
+
+type PermissionGroupCombination struct {
+	Grants    map[string]int `json:"grants"`
+	Conflicts []string       `json:"conflicts"`
+}
+
+// CombinePermissionGroups copies rules from a single database snapshot. Block
+// takes precedence, just as it does when groups are stacked at the same level.
+func (s *Store) CombinePermissionGroups(school string, ids []int64) (PermissionGroupCombination, error) {
+	result := PermissionGroupCombination{Grants: map[string]int{}, Conflicts: []string{}}
+	if len(ids) < 2 || len(ids) > 50 {
+		return result, fmt.Errorf("select between 2 and 50 groups")
+	}
+	tx, err := s.beginRead()
+	if err != nil {
+		return result, err
+	}
+	defer tx.Rollback()
+	reader := accessReader{tx}
+	seen := map[int64]bool{}
+	allowed, blocked := map[string]bool{}, map[string]bool{}
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			return result, fmt.Errorf("select distinct groups")
+		}
+		seen[id] = true
+		group, grants, err := reader.GetCapGroup(id)
+		if err != nil {
+			return result, err
+		}
+		if group == nil || (group.School != "" && group.School != school) {
+			return result, fmt.Errorf("group %d is unavailable in the selected school", id)
+		}
+		for _, grant := range grants {
+			key := grant.Capability
+			if !slices.Contains(access.AllCapabilities, access.Capability(key)) {
+				return result, fmt.Errorf("group %d has an unknown permission: %s", id, key)
+			}
+			switch grant.Effect {
+			case 1:
+				allowed[key] = true
+			case -1:
+				blocked[key] = true
+			}
+		}
+	}
+	for key := range allowed {
+		result.Grants[key] = 1
+	}
+	for key := range blocked {
+		result.Grants[key] = -1
+		if allowed[key] {
+			result.Conflicts = append(result.Conflicts, key)
+		}
+	}
+	slices.Sort(result.Conflicts)
+	return result, nil
+}
 
 // SavePermissionGroup commits the group's complete rules and optional default
 // assignment together. A failure never leaves an empty or partially saved group.

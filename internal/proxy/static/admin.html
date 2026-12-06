@@ -443,6 +443,13 @@ input:not([type=checkbox]):not([type=radio]),select{min-height:38px}.help-icon{w
 <div id="groupEditor">
               <input type="hidden" id="permissionGroupId" value="0">
               <div class="row mb"><label class="field">Group name<input id="simpleGroupName" maxlength="120" placeholder="For example: Student calendar access"></label><label class="field">Start with<select id="simpleGroupTemplate" onchange="loadPermissionTemplate(this.value)"><option value="blank">Choose permissions myself</option></select></label></div>
+              <details id="groupCombination" class="mb">
+                <summary>Combine groups</summary>
+                <p class="small">Choose at least two groups to start a new draft. If the same permission is allowed and blocked, Block wins. You can review and edit the result before saving.</p>
+                <div id="groupCombinationChoices" class="stack"></div>
+                <button type="button" class="secondary mt" onclick="loadGroupCombination(this)">Combine into a new group</button>
+                <p id="groupCombinationMessage" class="small" role="status"></p>
+              </details>
               <label class="field mb">Description<input id="permissionGroupDescription" placeholder="What is this group for?"></label>
               <p class="small">Allow grants this action. Block explicitly refuses it at this rule level. Leave unchanged (not granted here) means this group neither allows nor blocks the action. Without another grant it is disabled. Another group, account default or direct exception can still allow it. Review a person below to see Allowed or Disabled for every permission. A direct person-level exception takes priority. Within the same level, Block wins over Allow.</p>
               <div id="permissionChoices"></div>
@@ -456,6 +463,7 @@ input:not([type=checkbox]):not([type=radio]),select{min-height:38px}.help-icon{w
           <div class="panel">
             <div class="panel-header"><div><h3>Default access by account type</h3><p class="desc">Choose which groups everyone or each account type receives. Guardian accounts are detected from upstream linked-child metadata; staff types may require a school-specific mapping.</p></div></div>
             <p id="roleDefaultMessage" class="small" role="status" aria-live="polite"></p>
+            <label class="row"><input type="checkbox" id="editGlobalRoleDefaults" onchange="renderSimpleRoleDefaults(simpleAccessSchool(),window.simpleAccessGroups||[])">Edit defaults for all schools</label>
             <div id="simpleRoleDefaults" class="stack"><div class="empty">Loading access groups…</div></div>
           </div>
         </div>
@@ -1054,7 +1062,11 @@ const simpleGroupNames = {
   'v2.attendance_tracker':'Attendance Tracker',
   'v2.pool':'Pool',
   'v2.recon_teachers':'Recon Teachers',
-  'v2.recon_rooms':'Recon Rooms'
+  'v2.recon_rooms':'Recon Rooms',
+  'v2.calendar_links':'Calendar links',
+  'v2.personal_tools':'Personal tools',
+  'v2.share_timetable':'Share timetable',
+  'v2.saved_teacher_timetables':'Timetables through a saved teacher'
 };
 const simpleGroupDescriptions = {
   'v2.guardian_base':'Read linked children’s timetables through the guardian’s own upstream account. Linked children are not shared with the pool.',
@@ -1067,6 +1079,8 @@ const simpleGroupDescriptions = {
   'v2.default_new_user':'An additional access group available for compatibility with earlier setups.'
 };
 function groupID(g){ return Number(g && (g.ID || g.id) || 0); }
+const compatibilityGroupNames=new Set(['v2.student_base','v2.teacher_base','v2.guardian_base','v2.recon','v2.boosted','v2.editor','v2.techniker','v2.default_new_user']);
+function compatibilityGroup(g){return compatibilityGroupNames.has(g.Name||g.name);}
 function groupName(g){ const n=String(g && (g.Name || g.name) || 'Access group'); if(n==='v2.upstream_basic')return 'Basic · upstream-only reads';return simpleGroupNames[n] || n; }
 function groupDescription(g){ const n=String(g && (g.Name || g.name) || ''); return simpleGroupDescriptions[n] || String(g && (g.Description || g.description) || ''); }
 function simpleAccessSchool(){ return ($('simpleAccessSchool')?.value || defaultSchool() || '').trim(); }
@@ -1184,7 +1198,7 @@ function newPermissionGroup(){
 }
 function renderSimpleGroupList(groups){
  const box=$('simpleGroupList');if(!box)return;
- const query=($('groupSearch')?.value||'').trim().toLowerCase();groups=groups.filter(g=>(groupName(g)+' '+groupDescription(g)).toLowerCase().includes(query));
+ const query=($('groupSearch')?.value||'').trim().toLowerCase();groups=groups.filter(g=>!compatibilityGroup(g)&&(groupName(g)+' '+groupDescription(g)).toLowerCase().includes(query));
  box.innerHTML=groups.length?groups.map(g=>{
   const builtin=String(g.Name||g.name||'').startsWith('v2.');
   return '<div class="callout"><div class="row" style="justify-content:space-between"><strong>'+esc(groupName(g))+'</strong><button class="secondary mini" onclick="editPermissionGroup('+groupID(g)+','+builtin+')">'+(builtin?'Use as starting point':'Edit permissions')+'</button></div><p class="small muted">'+esc(groupDescription(g))+'</p><span class="small muted">'+(g.School||g.school?'This school':'All schools')+(builtin?' · Built-in template':'')+'</span></div>';
@@ -1192,10 +1206,32 @@ function renderSimpleGroupList(groups){
 }
 function renderSimpleGroupTemplates(groups){
  const sel=$('simpleGroupTemplate');if(!sel)return;
+ groups=groups.filter(g=>!compatibilityGroup(g));
  const prev=sel.value;sel.innerHTML='<option value="blank">Choose permissions myself</option>';
  groups.forEach(g=>{const o=document.createElement('option');o.value=String(groupID(g));o.textContent=groupName(g);sel.appendChild(o);});
+ const choices=$('groupCombinationChoices');
+ if(choices)choices.innerHTML=groups.map(g=>'<label class="row"><input type="checkbox" value="'+groupID(g)+'">'+esc(groupName(g))+' · '+((g.School||g.school)?'This school':'All schools')+' (#'+groupID(g)+')</label>').join('');
  if(Array.from(sel.options).some(o=>o.value===prev))sel.value=prev;
  if(!$('permissionChoices').innerHTML)renderPermissionChoices();
+}
+async function loadGroupCombination(button){
+ const message=$('groupCombinationMessage'),school=simpleAccessSchool();
+ const groupIds=Array.from($('groupCombinationChoices').querySelectorAll('input:checked'),input=>Number(input.value));
+ if(!school||groupIds.length<2){message.textContent='Choose a school and at least two groups.';return;}
+ if($('simpleGroupName').value.trim()&&!confirm('Start a new draft and replace the current editor contents?'))return;
+ button.disabled=true;
+ message.textContent='Combining groups…';
+ try{
+  const result=await api('POST','access/group-combination',{school,groupIds});
+  if(result.error||!result.grants)throw new Error(result.error||'Groups could not be combined.');
+  if(simpleAccessSchool()!==school){message.textContent='The school changed. Select the groups again.';return;}
+  newPermissionGroup();
+  renderPermissionChoices(result.grants);
+  $('permissionPreview').textContent='';
+  const labels=new Map(permissionSections.flatMap(([,items])=>items.map(([key,label])=>[key,label])));
+  message.textContent=result.conflicts.length?'Blocked due to conflicting rules: '+result.conflicts.map(key=>labels.get(key)||key).join(', ')+'.':'No conflicting permission rules.';
+  $('permissionGroupMessage').textContent='Name and review the combined group, then save it.';
+ }catch(e){message.textContent=e.message;}finally{button.disabled=false;}
 }
 async function loadPermissionTemplate(id){
  if(!id||id==='blank'){renderPermissionChoices();return;}
@@ -1252,30 +1288,39 @@ async function openUserAccess(username){
 }
 async function renderSimpleRoleDefaults(school,groups){
   const box=$('simpleRoleDefaults');if(!box)return;
+  const globalScope=$('editGlobalRoleDefaults').checked;
+  const scope=globalScope?'':school;
+  if(globalScope)groups=groups.filter(g=>!(g.School||g.school));
   try{
-    const [data,global]=await Promise.all([api('GET','access/role-defaults?school='+encodeURIComponent(school)),api('GET','access/role-defaults?school=')]);
+    const [data,global]=await Promise.all([api('GET','access/role-defaults/selection?school='+encodeURIComponent(scope)),globalScope?{}:api('GET','access/role-defaults/selection?school=')]);
     if(data.error||global.error)throw new Error(data.error||global.error);
+    if(simpleAccessSchool()!==school||$('editGlobalRoleDefaults').checked!==globalScope)return;
     const defaults=data.roleDefaults||{}, inheritedDefaults=global.roleDefaults||{};
     const roles=['*','student','teacher','staff','parent','other','unknown'];
     box.innerHTML=roles.map(role=>{
       const active=(defaults[role]||[]).map(Number), inherited=new Set(school?(inheritedDefaults[role]||[]).map(Number):[]);
-      const relevant=groups;
-      return '<div class="callout"><strong>'+esc(roleLabel(role))+'</strong><div class="small muted mt">Choose the groups this account type receives. Shared defaults apply across schools and are shown for reference.</div><div class="stack mt">'+
-        relevant.map(g=>'<label class="row small"><input type="checkbox" '+(active.includes(groupID(g))?'checked':'')+' '+(inherited.has(groupID(g))?'disabled':'')+' onchange="toggleSimpleRoleGroup('+jsq(role)+','+groupID(g)+',this.checked)"><span>'+esc(groupName(g))+(inherited.has(groupID(g))?' <span class="badge" title="Inherited across schools. Global defaults can be changed under Advanced permission settings.">Shared default</span>':'')+'</span></label>').join('')+
-        '</div></div>';
+      const relevant=groups.filter(g=>!compatibilityGroup(g)||active.includes(groupID(g))||inherited.has(groupID(g)));
+      return '<div class="callout"><strong>'+esc(roleLabel(role))+'</strong><div class="small muted mt">Select any number of groups and save them together.</div><div class="stack mt">'+
+        relevant.map(g=>{
+          const id=groupID(g), local=active.includes(id), shared=inherited.has(id);
+          return '<label class="row small"><input type="checkbox" value="'+id+'" data-role-group="'+(shared&&!local?'shared':'local')+'" '+(local||shared?'checked':'')+' '+(shared?'disabled':'')+'><span>'+esc(groupName(g))+(shared?' <span class="badge" title="Inherited across schools. Global defaults can be changed under Advanced permission settings.">Shared default</span>':'')+(compatibilityGroup(g)?' <span class="badge">Legacy</span>':'')+'</span></label>';
+        }).join('')+
+        '</div><button class="secondary mt" onclick="saveSimpleRoleSelection('+jsq(role)+','+jsq(scope)+',this)">Save defaults</button></div>';
     }).join('');
   }catch(e){box.innerHTML='<div class="callout warn">Could not load role defaults: '+esc(e.message)+'</div>';}
 }
-async function toggleSimpleRoleGroup(role,groupId,enabled){
- const school=simpleAccessSchool(),message=$('roleDefaultMessage');
+async function saveSimpleRoleSelection(role,school,button){
+ const message=$('roleDefaultMessage');
+ if(school===''&&!confirm('Update these account-type defaults for all schools?'))return;
+ const groupIds=Array.from(button.closest('.callout').querySelectorAll('input[data-role-group="local"]:checked'),input=>Number(input.value));
+ button.disabled=true;
  try{
-  if(!school)throw new Error('Choose a school first.');
-  const result=enabled?await api('POST','access/role-defaults/set',{school,role,groupId,priority:0}):await api('DELETE','access/role-defaults?school='+encodeURIComponent(school)+'&role='+encodeURIComponent(role)+'&groupId='+groupId);
-  if(result.error)throw new Error(result.error);
-  const text=(enabled?'Added ':'Removed ')+groupName((window.simpleAccessGroups||[]).find(g=>groupID(g)===groupId)||{name:'access group'})+' for '+roleLabel(role).toLowerCase()+' in '+school+'.';
+  const result=await api('PUT','access/role-defaults/selection',{school,role,groupIds});
+  if(result.error||!result.ok)throw new Error(result.error||'Could not save group selection.');
+  const text='Saved defaults for '+roleLabel(role).toLowerCase()+' in '+(school||'all schools')+'.';
   if(message)message.textContent=text;log(text);
  }catch(e){if(message)message.textContent='Could not update defaults: '+e.message;log('Could not update account-type access: '+e.message);}
- await renderSimpleRoleDefaults(school,window.simpleAccessGroups||[]);
+ finally{button.disabled=false;}
 }
 async function loadSimpleUserAccess(){
   const school=simpleAccessSchool(), user=$('simpleAccessUser')?.value||'', box=$('simpleAccessDetail');
@@ -1296,7 +1341,7 @@ async function loadSimpleUserAccess(){
       '<div class="callout"><strong>Inherited account-type groups</strong><label class="row"><input type="checkbox" '+(eff.inheritRoleDefaults!==false?'checked':'')+' onchange="savePersonInheritance(this.checked,null,null)">Use automatic groups for this person</label><p class="small">Turning this off leaves directly assigned groups and person-level rules in place. It also prevents future defaults from being added automatically.</p>'+groups.filter(g=>inherited.has(groupID(g))).map(g=>'<label class="row"><input type="checkbox" '+(eff.inheritRoleDefaults!==false&&!excluded.has(groupID(g))?'checked':'')+' '+(eff.inheritRoleDefaults===false?'disabled':'')+' onchange="savePersonInheritance(null,'+groupID(g)+',this.checked)">'+esc(groupName(g))+' — '+(eff.inheritRoleDefaults===false?'Automatic groups off':excluded.has(groupID(g))?'Excluded for this person':'Inherited')+'</label>').join('')+'<button class="secondary" onclick="applyBasicToPerson()">Reset to upstream-only Basic</button><p class="small">Reset clears this person’s direct groups, rules and preferences (including global person-level rules), switches off automatic groups, and assigns Basic. The dashboard administrator flag is unchanged. Add extra groups afterward.</p></div>'+
       '<div class="callout"><strong>Read-only compatibility diagnostics</strong><button class="secondary mini" onclick="loadPersonCompatibility()">Show stored diagnostics</button><label class="field">Probe from<input id="compatFrom" type="date"></label><label class="field">Probe to<input id="compatTo" type="date"></label><label class="field">Linked student ID (guardians only, optional)<input id="compatPersonId" inputmode="numeric"></label><button class="secondary" onclick="probePersonCompatibility()">Read upstream for this window</button><p class="small">At most 31 days. This reads the selected account’s own data; it never edits upstream. Empty responses do not prove historical availability.</p><pre id="personCompatibility" class="small"></pre></div>'+
       '<label class="row callout"><input type="checkbox" '+((eff.effective||[]).includes('pool.timetable.share')?'checked':'')+' onchange="setAccountPoolSharing('+jsq(user)+',this.checked)"><span>Share this account’s class timetable with the pool</span>'+permissionHelp('This saves a person-level Allow or Block. Blocking removes this account as a shared class source without removing its own upstream timetable. Other accounts can still contribute the same class; independently granted teacher access is separate.')+'</label>'+
-      '<div class="stack">'+groups.map(g=>'<label class="row callout"><input type="checkbox" '+(assignedIds.has(groupID(g))?'checked':'')+' onchange="toggleSimpleUserGroup('+jsq(user)+','+groupID(g)+',this.checked)"><span><strong>'+esc(groupName(g))+'</strong>'+
+      '<div class="stack">'+groups.filter(g=>!compatibilityGroup(g)||assignedIds.has(groupID(g))).map(g=>'<label class="row callout"><input type="checkbox" '+(assignedIds.has(groupID(g))?'checked':'')+' onchange="toggleSimpleUserGroup('+jsq(user)+','+groupID(g)+',this.checked)"><span><strong>'+esc(groupName(g))+'</strong>'+
       (groupDescription(g)?'<span class="small muted" style="display:block">'+esc(groupDescription(g))+'</span>':'')+'</span></label>').join('')+'</div>'+
       '<details class="mt"><summary>What this person can currently access</summary><div class="row mt">'+permissionSections.flatMap(([,items])=>items).map(([c,label])=>'<span class="chip">'+esc(label)+' — '+((eff.effective||[]).includes(c)?'Allowed':'Disabled')+'</span>').join('')+'</div></details></div>';
   }catch(e){box.innerHTML='<div class="callout warn">Could not resolve this person’s access: '+esc(e.message)+'</div>';}

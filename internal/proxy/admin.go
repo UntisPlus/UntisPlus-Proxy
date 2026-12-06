@@ -180,6 +180,25 @@ func (p *Proxy) adminAccessAPI(w http.ResponseWriter, r *http.Request, parts []s
 		return
 	}
 	switch parts[0] {
+	case "group-combination":
+		if len(parts) != 1 || r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			School   string  `json:"school"`
+			GroupIDs []int64 `json:"groupIds"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			badRequest(w, "invalid group selection")
+			return
+		}
+		result, err := p.store.CombinePermissionGroups(strings.TrimSpace(req.School), req.GroupIDs)
+		if err != nil {
+			badRequest(w, err.Error())
+			return
+		}
+		p.writeJSON(w, result)
 	case "preview", "features", "admission", "analytics-access", "analytics-years", "default-group-policy", "apply-basic", "compatibility", "compatibility-probe":
 		p.adminControls(w, r, parts[0])
 	case "group-editor":
@@ -535,6 +554,38 @@ func (p *Proxy) adminAccessAPI(w http.ResponseWriter, r *http.Request, parts []s
 		}
 		p.writeJSON(w, map[string]any{"ok": true})
 	case "role-defaults":
+		if len(parts) == 2 && parts[1] == "selection" {
+			switch r.Method {
+			case http.MethodGet:
+				school := strings.TrimSpace(r.URL.Query().Get("school"))
+				defaults, err := p.store.ListLocalRoleDefaults(school)
+				if err != nil {
+					writeJSONError(w, 500, "could not load default groups")
+					return
+				}
+				p.writeJSON(w, map[string]any{"roleDefaults": defaults})
+			case http.MethodPut:
+				var req struct {
+					School   string  `json:"school"`
+					Role     string  `json:"role"`
+					GroupIDs []int64 `json:"groupIds"`
+				}
+				if err := decodeJSONBody(r, &req); err != nil || req.GroupIDs == nil {
+					badRequest(w, "school, account type, and groupIds are required")
+					return
+				}
+				school := strings.TrimSpace(req.School)
+				if err := p.store.ReplaceLocalRoleDefaults(school, req.Role, req.GroupIDs); err != nil {
+					badRequest(w, err.Error())
+					return
+				}
+				p.audit(r, school, "v2.role_default.replace", req.Role, strconv.Itoa(len(req.GroupIDs)))
+				p.writeJSON(w, map[string]any{"ok": true})
+			default:
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			}
+			return
+		}
 		if r.Method == http.MethodGet {
 			school := strings.TrimSpace(r.URL.Query().Get("school"))
 			role := strings.TrimSpace(r.URL.Query().Get("role"))
