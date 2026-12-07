@@ -1,6 +1,28 @@
 # Production readiness review
 
-Reviewed: **2026-11-24**. Decision: **security fixes deployed to beta; production acceptance still pending**.
+Reviewed: **2026-12-07**. Decision: **production promotion pending operational checks**.
+
+## Current release gate
+
+- Production `v1.15.0` returned HTTP `503` from `/healthz`, with two of seven
+  schools degraded. Recent production logs reported timetable polls without a
+  usable source account. A read-only count confirmed that two classes in two
+  schools had no saved replay credentials. Beta returned HTTP `200` with all
+  five schools healthy.
+- Self-service timetable changes, notification subscriptions and calendar
+  feeds bind real accounts to their own school. Open streams recheck the session
+  and access rules before sending events. The change feed reads rows and their
+  cursor in one SQLite statement so a concurrent poll cannot skip a change.
+- Before switching production, identify the missing timetable sources, restore
+  a consistent production backup into an isolated instance, and verify an own
+  timetable read for a student, teacher and guardian. Check that the calendar
+  link and a personal change alert still work with the intended permissions.
+- Record the current image digest and the matching database backup as a rollback
+  pair. Verify the candidate's published image and rerun the health and API
+  checks after promotion. Keep the prior image and backup available until the
+  new deployment has completed a normal polling cycle.
+
+The November assessment below records historical builds and acceptance evidence.
 
 ## Latest audit follow-up
 

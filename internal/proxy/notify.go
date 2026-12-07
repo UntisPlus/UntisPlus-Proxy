@@ -744,7 +744,7 @@ func (p *Proxy) webhookDeliveryAuthorized(school string, h *store.Webhook) bool 
 		return p.canSubscribeTarget(&store.User{Username: "#anonymous#", School: school}, school, et, eid)
 	}
 	u, err := p.store.GetUser(creator)
-	if err != nil || u == nil {
+	if err != nil || !p.sameSchool(u, school) || !p.store.UserAdmissionAllowed(school, u) {
 		return false
 	}
 	return p.canNotifyManageOwn(u, school, "webhooks") && p.canSubscribeTarget(u, school, et, eid)
@@ -766,7 +766,7 @@ func (p *Proxy) ntfyDeliveryAuthorized(school string, t *store.NtfyTopic) bool {
 		return p.canSubscribeTarget(&store.User{Username: "#anonymous#", School: school}, school, et, eid)
 	}
 	u, err := p.store.GetUser(creator)
-	if err != nil || u == nil {
+	if err != nil || !p.sameSchool(u, school) || !p.store.UserAdmissionAllowed(school, u) {
 		return false
 	}
 	return p.canNotifyManageOwn(u, school, "ntfy") && p.canSubscribeTarget(u, school, et, eid)
@@ -1423,13 +1423,19 @@ func (p *Proxy) handleTimetableStream(w http.ResponseWriter, r *http.Request) {
 	}
 	var changes chan notifyMsg
 	var unsub func()
+	var lastClassVersion int64
 	if classID > 0 {
 		changes, unsub = p.hub.subscribe(school, classID)
 		defer unsub()
-		rows, cur, _ := p.store.PendingChanges(school, classID, 0)
+		rows, cur, err := p.store.PendingChanges(school, classID, 0)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "could not read timetable changes")
+			return
+		}
 		if et == "STUDENT" {
 			rows, _ = p.personalChangeRows(school, u, rows)
 		}
+		lastClassVersion = cur
 		snapshot["classId"] = classID
 		snapshot["current"] = cur
 		snapshot["changes"] = rows
@@ -1439,22 +1445,40 @@ func (p *Proxy) handleTimetableStream(w http.ResponseWriter, r *http.Request) {
 		snapshot["current"] = 0
 		snapshot["changes"] = []any{}
 	}
-	if et == "STUDENT" {
-		ver, _ := p.store.StudentEventVersion(school, u.Username)
-		snapshot["eventVersion"] = ver
-	}
-
 	// Every stream carries this user's own event counter, whatever target was
 	// chosen. It is a second, structurally separate channel so another student's
 	// event can never be delivered here; it leaks content only as a counter, and
 	// the client refetches through an authenticated surface.
 	evCh, unsubEvents := p.hub.subscribeUser(school, u.Username)
 	defer unsubEvents()
+	var lastStudentEventVersion int64
+	if et == "STUDENT" {
+		ver, err := p.store.StudentEventVersion(school, u.Username)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "could not read timetable event version")
+			return
+		}
+		lastStudentEventVersion = ver
+		snapshot["eventVersion"] = ver
+	}
+
+	stillAuthorized := func() bool {
+		if !p.schoolAdmitted(school) || !p.store.FeatureEnabled(school, "changes") {
+			return false
+		}
+		viewer := p.sessionUserFor(r, school, "changes")
+		return viewer != nil && viewer.Username == u.Username && viewer.ID == u.ID &&
+			(et != "STUDENT" || viewer.PersonID == eid && viewer.ClassID == classID) &&
+			p.canWatchChangesTarget(viewer, school, et, eid, true)
+	}
 
 	heartbeat := time.NewTicker(30 * time.Second)
 	defer heartbeat.Stop()
 
 	send := func(event string, data []byte) bool {
+		if !stillAuthorized() {
+			return false
+		}
 		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
 			return false
 		}
@@ -1473,11 +1497,17 @@ func (p *Proxy) handleTimetableStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-heartbeat.C:
+			if !stillAuthorized() {
+				return
+			}
 			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
 		case msg := <-changes:
+			if classID > 0 && msg.Version <= lastClassVersion {
+				continue
+			}
 			if et == "STUDENT" {
 				msg.Changes, _ = p.personalChangeRows(school, u, msg.Changes)
 			}
@@ -1492,7 +1522,11 @@ func (p *Proxy) handleTimetableStream(w http.ResponseWriter, r *http.Request) {
 			if !send("change", data) {
 				return
 			}
+			lastClassVersion = msg.Version
 		case ev := <-evCh:
+			if ev.EventVersion <= lastStudentEventVersion {
+				continue
+			}
 			data, err := json.Marshal(map[string]any{
 				"event": "student-events", "school": ev.School,
 				"elementType": "STUDENT", "elementId": u.PersonID,
@@ -1504,6 +1538,7 @@ func (p *Proxy) handleTimetableStream(w http.ResponseWriter, r *http.Request) {
 			if !send("student-events", data) {
 				return
 			}
+			lastStudentEventVersion = ev.EventVersion
 		}
 	}
 }

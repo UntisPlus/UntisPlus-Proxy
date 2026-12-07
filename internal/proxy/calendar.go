@@ -97,13 +97,17 @@ func (p *Proxy) handleCalendarToken(w http.ResponseWriter, r *http.Request) {
 	if school == "" {
 		school = querySchool
 	}
-	if school == "" {
-		school = p.opts.School
-	}
 	u := p.calendarUser(r)
 	if u == nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+		return
+	}
+	if school == "" {
+		school = p.userSchool(u, p.opts.School)
+	}
+	if !p.sameSchool(u, school) {
+		p.forbidden(w)
 		return
 	}
 	if !p.schoolAdmitted(school) {
@@ -340,7 +344,7 @@ func (p *Proxy) calendarTokenAuthorized(tok *store.ClassToken) bool {
 		return true
 	}
 	u, err := p.store.GetUser(creator)
-	if err != nil || u == nil {
+	if err != nil || !p.sameSchool(u, tok.School) || !p.store.UserAdmissionAllowed(tok.School, u) {
 		return false
 	}
 	school := tok.School
@@ -595,6 +599,10 @@ func (p *Proxy) handleCalendarOptions(w http.ResponseWriter, r *http.Request) {
 	if u == nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+		return
+	}
+	if !p.sameSchool(u, school) {
+		p.forbidden(w)
 		return
 	}
 	opts := p.subscriptionOptionsForCaps(school, u, true, true)

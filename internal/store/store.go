@@ -4491,20 +4491,32 @@ func (s *Store) PendingChanges(school string, classID int64, since int64) ([]Per
 	// baseline rows discovered at the edge of the poll window keep the previous
 	// version, which can legitimately be 0 for a class whose first observation
 	// was empty. The initial stream/change payload must still contain them.
-	rows, err := s.db.Query(`SELECT period_id, kind, start, end, subject, room, teacher, description, mod_ver
-		FROM timetable_changes WHERE school=? AND class_id=? AND (?=0 OR mod_ver>?)
-		ORDER BY period_id`, school, classID, since, since)
+	// SQL statements each read a consistent snapshot. Read version and rows in
+	// one statement so a concurrent poll cannot advance a client's cursor past
+	// a change it never received. The outer join still returns an empty class's
+	// version if nothing matched the cursor.
+	rows, err := s.db.Query(`SELECT state.version, c.period_id, COALESCE(c.kind,''),
+		COALESCE(c.start,''), COALESCE(c.end,''), COALESCE(c.subject,''),
+		COALESCE(c.room,''), COALESCE(c.teacher,''), COALESCE(c.description,''), COALESCE(c.mod_ver,0)
+		FROM (SELECT COALESCE((SELECT version FROM timetable_versions WHERE school=? AND class_id=?),0) AS version) state
+		LEFT JOIN timetable_changes c ON c.school=? AND c.class_id=? AND (?=0 OR c.mod_ver>?)
+		ORDER BY c.period_id`, school, classID, school, classID, since, since)
 	if err != nil {
-		return nil, s.ClassVersion(school, classID), err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []PeriodRow
+	var current int64
 	for rows.Next() {
 		var r PeriodRow
-		if err := rows.Scan(&r.PeriodID, &r.Kind, &r.Start, &r.End, &r.Subject, &r.Room, &r.Teacher, &r.Description, &r.ModVer); err != nil {
-			return nil, s.ClassVersion(school, classID), err
+		var periodID sql.NullInt64
+		if err := rows.Scan(&current, &periodID, &r.Kind, &r.Start, &r.End, &r.Subject, &r.Room, &r.Teacher, &r.Description, &r.ModVer); err != nil {
+			return nil, 0, err
 		}
-		out = append(out, r)
+		if periodID.Valid {
+			r.PeriodID = periodID.Int64
+			out = append(out, r)
+		}
 	}
-	return out, s.ClassVersion(school, classID), rows.Err()
+	return out, current, rows.Err()
 }

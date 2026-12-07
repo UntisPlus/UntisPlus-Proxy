@@ -98,6 +98,10 @@ func (p *Proxy) handleSubsWebhooks(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	if !p.sameSchool(u, school) {
+		p.forbidden(w)
+		return
+	}
 	isCreate := r.Method == http.MethodPost && strings.Trim(r.URL.Path, "/") == "api/webhooks"
 	if !isCreate && u.Username != "#anonymous#" && !p.canNotifyManageOwn(u, school, "webhooks") && !p.isAdmin(u.Username) {
 		p.forbidden(w)
@@ -262,6 +266,10 @@ func (p *Proxy) handleSubsNtfy(w http.ResponseWriter, r *http.Request) {
 	u := p.sessionUserFor(r, school, "ntfy")
 	if u == nil {
 		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if !p.sameSchool(u, school) {
+		p.forbidden(w)
 		return
 	}
 	isCreate := r.Method == http.MethodPost && strings.Trim(r.URL.Path, "/") == "api/ntfy"

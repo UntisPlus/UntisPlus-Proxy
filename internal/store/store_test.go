@@ -2,8 +2,48 @@ package store
 
 import (
 	"path/filepath"
+	"strconv"
 	"testing"
 )
+
+func TestPendingChangesReadsOneSnapshot(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	update := func(version int64) error {
+		_, err := st.ReplaceClassSnapshot("school", 1, []PeriodRow{{PeriodID: 1, Room: strconv.FormatInt(version, 10)}}, version, "")
+		return err
+	}
+	if err := update(1); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error, 1)
+	go func() {
+		for version := int64(2); version <= 75; version++ {
+			if err := update(version); err != nil {
+				finished <- err
+				return
+			}
+		}
+		finished <- nil
+	}()
+	for i := 0; i < 150; i++ {
+		rows, current, err := st.PendingChanges("school", 1, 0)
+		if err != nil || len(rows) != 1 || rows[0].ModVer != current {
+			t.Errorf("inconsistent timetable snapshot at version %d: %+v (%v)", current, rows, err)
+			break
+		}
+	}
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	rows, current, err := st.PendingChanges("school", 1, 75)
+	if err != nil || len(rows) != 0 || current != 75 {
+		t.Fatalf("current cursor returned version %d and rows %+v (%v)", current, rows, err)
+	}
+}
 
 func TestReplaceClassSnapshotDiff(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "test.db"))

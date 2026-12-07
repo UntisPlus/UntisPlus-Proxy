@@ -14,6 +14,10 @@ func (p *Proxy) userSchool(u *store.User, fallback string) string {
 	return fallback
 }
 
+func (p *Proxy) sameSchool(u *store.User, school string) bool {
+	return u != nil && p.userSchool(u, p.opts.School) == school
+}
+
 func (p *Proxy) effective(u *store.User, school string, cap access.Capability) bool {
 	if u == nil || u.Username == "" || u.Username == "#anonymous#" {
 		return false
@@ -292,7 +296,7 @@ func (p *Proxy) canCalendarMintTechnik(u *store.User, school string) bool {
 }
 
 func (p *Proxy) canNotifyCreate(u *store.User, school, kind string) bool {
-	if u == nil {
+	if !p.sameSchool(u, school) {
 		return false
 	}
 	if u.Username == "#anonymous#" {
@@ -308,7 +312,7 @@ func (p *Proxy) canNotifyCreate(u *store.User, school, kind string) bool {
 }
 
 func (p *Proxy) canNotifyManageOwn(u *store.User, school, kind string) bool {
-	if u == nil {
+	if !p.sameSchool(u, school) {
 		return false
 	}
 	if u.Username == "#anonymous#" {
@@ -324,7 +328,7 @@ func (p *Proxy) canNotifyManageOwn(u *store.User, school, kind string) bool {
 }
 
 func (p *Proxy) canSubscribeTarget(u *store.User, school string, et string, eid int64) bool {
-	if u == nil {
+	if !p.sameSchool(u, school) {
 		return false
 	}
 	if u.Username == "#anonymous#" {
