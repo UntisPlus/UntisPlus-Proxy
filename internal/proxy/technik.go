@@ -187,12 +187,13 @@ func (p *Proxy) serveTechnikClass(w http.ResponseWriter, id json.RawMessage, sch
 			displayStart, displayEnd = lo, hi
 		}
 	}
+	rewriteCaps := p.periodCapRewriter(requester.Username)
 	for _, pd := range periods {
 		// A home-grown period arrives with an empty `can` list; the app's UI keys
 		// on it and hides the lesson topic without READ_LESSONTOPIC. Stamping the
 		// requester's capability set makes the row readable, exactly as the other
 		// serving paths do.
-		p.capsInPeriod(requester.Username, pd)
+		rewriteCaps(pd)
 	}
 	if md != nil {
 		stripHolidayDates(md, periodDates(periods))

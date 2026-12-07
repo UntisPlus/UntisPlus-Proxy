@@ -419,6 +419,12 @@ func (p *Proxy) fetchClassBody(cacheKey, flightKey string, fetch func() ([]byte,
 		<-call.done
 		return call.body, call.status, call.err
 	}
+	// A leader can fill the cache and remove its flight between our first
+	// cache probe and acquisition of this lock.
+	if b, ok := p.tt.Get(cacheKey); ok {
+		p.flightMu.Unlock()
+		return b, http.StatusOK, nil
+	}
 	call := &classFetchCall{done: make(chan struct{})}
 	p.flights[flightKey] = call
 	p.flightMu.Unlock()

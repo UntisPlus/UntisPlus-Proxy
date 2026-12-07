@@ -38,13 +38,18 @@ func (s *Store) AccountLinks(school, username string) (AccountLinks, error) {
 }
 
 func (r accessReader) AccountLinks(school, username string) (AccountLinks, error) {
-	var links AccountLinks
+	var activeID int64
 	var raw string
-	err := r.QueryRow(`SELECT active_person_id,persons_json FROM account_person_links WHERE school=? AND username=?`, school, norm(username)).Scan(&links.ActivePersonID, &raw)
+	err := r.QueryRow(`SELECT active_person_id,persons_json FROM account_person_links WHERE school=? AND username=?`, school, norm(username)).Scan(&activeID, &raw)
 	if err != nil {
-		return links, err
+		return AccountLinks{}, err
 	}
-	if err = json.Unmarshal([]byte(raw), &links.Persons); err != nil {
+	return decodeAccountLinks(activeID, raw)
+}
+
+func decodeAccountLinks(activeID int64, raw string) (AccountLinks, error) {
+	links := AccountLinks{ActivePersonID: activeID}
+	if err := json.Unmarshal([]byte(raw), &links.Persons); err != nil {
 		return AccountLinks{}, err
 	}
 	// A separate account-level person with linked students is a guardian-style

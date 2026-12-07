@@ -12,8 +12,36 @@ import (
 	"strings"
 	"testing"
 
+	"untis-proxy/internal/access"
 	"untis-proxy/internal/store"
 )
+
+func TestViewerCatalogueCacheHonorsPerKindRevocation(t *testing.T) {
+	p, st := newTestProxy(t)
+	const school, user = "testschool", "catalogue-test"
+	seedSessionUser(t, st, user, 5, 7, 5000)
+	p.cacheRawMasterData(school, []byte(masterDataLoginBody))
+	if err := st.SetUserCapGrant(school, user, string(access.CapTimetableClassBoostedRawView), 1); err != nil {
+		t.Fatal(err)
+	}
+	roomAllowed := func() bool {
+		raw := p.viewerMasterDataBytes(school, user)
+		envelope := append([]byte(`{"result":{"masterData":`), raw...)
+		envelope = append(envelope, '}', '}')
+		return decodeMDFlagsFrom(t, envelope).Rooms[169]
+	}
+	for _, step := range []struct {
+		effect int
+		want   bool
+	}{{1, true}, {-1, false}, {1, true}} {
+		if err := st.SetUserCapGrant(school, user, string(access.CapTimetableRoomBoostedRawView), step.effect); err != nil {
+			t.Fatal(err)
+		}
+		if got := roomAllowed(); got != step.want {
+			t.Fatalf("cached room visibility %t after %d, want %t", got, step.effect, step.want)
+		}
+	}
+}
 
 // masterDataLoginBody is a key-login answer carrying a full masterData block
 // with one entry per name variant persistElementNames has to cope with

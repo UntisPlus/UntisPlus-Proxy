@@ -1966,9 +1966,13 @@ func scopeLabel(school string) string {
 // reconProgress summarises, for one school, how much of the pooled class list
 // the enumeration has covered and how stale the coverage is.
 func (p *Proxy) reconProgress(school string) map[string]any {
+	classes, _ := p.store.Pool(school)
+	return p.reconProgressForClasses(school, classes)
+}
+
+func (p *Proxy) reconProgressForClasses(school string, classes []store.Class) map[string]any {
 	target := reconHorizon()
 	refresh := p.reconRefreshDays()
-	classes, _ := p.store.Pool(school)
 	// The live registry is empty before this process's first sweep, so fill in
 	// what the database recorded rather than reporting "never scanned".
 	horizons := p.reconHorizons(school)

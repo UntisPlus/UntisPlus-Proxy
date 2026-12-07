@@ -335,12 +335,13 @@ func (p *Proxy) appendEventPeriods(raw []byte, school, username string, periods 
 		}
 		merged := make([]any, 0, len(existing)+len(periods))
 		merged = append(merged, existing...)
+		rewriteCaps := p.periodCapRewriter(username)
 		for _, ev := range periods {
 			// A synthesized period arrives with an empty `can` list and the app
 			// hides the lesson line without READ_LESSONTOPIC, so give it the same
 			// capability set a viewer of that timetable would carry. This mirrors
 			// how every other serving path stamps the requester's caps.
-			p.capsInPeriod(username, ev)
+			rewriteCaps(ev)
 			merged = append(merged, ev)
 		}
 		tt["periods"] = merged

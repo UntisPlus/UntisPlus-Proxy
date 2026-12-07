@@ -111,6 +111,72 @@ func TestPoolDeduplicationPreservesSharingAndNames(t *testing.T) {
 	}
 }
 
+func TestPoolSharingMatchesFullPermissionResolution(t *testing.T) {
+	st := openTestStore(t)
+	const school, username = "school", "pool-test-user"
+	capability := string(access.CapPoolTimetableShare)
+	u := &User{Username: username, School: school, PersonType: 5, PersonID: 61, ClassID: 45}
+	if err := st.UpsertUser(u); err != nil {
+		t.Fatal(err)
+	}
+	deny, err := st.SavePermissionGroup(0, school, "Block sharing", "", map[string]int{capability: -1}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		if got := st.SharesTimetable(school, u); got != want {
+			t.Fatalf("full resolution got %t, want %t", got, want)
+		}
+		if got, err := st.PoolContains(school, u.ClassID); err != nil || got != want {
+			t.Fatalf("single class lookup got %t, want %t: %v", got, want, err)
+		}
+		if got, err := st.Pool(school); err != nil || (len(got) > 0) != want {
+			t.Fatalf("pool eligibility got %v, want %t: %v", got, want, err)
+		}
+	}
+	check(true)
+	if err := st.AssignUserCapGroup(school, username, deny); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := st.SetUserCapGrant("", username, capability, 1); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := st.SetUserCapPref(school, username, capability, false); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := st.SetUserCapPref(school, username, capability, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetUserCapGrant(school, username, capability, -1); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := st.SetUserCapGrant(school, username, capability, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetUserCapGrant("", username, capability, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UnassignUserCapGroup(school, username, deny); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDefaultGroupPolicy(school, username, DefaultGroupPolicy{Inherit: false}); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := st.SetDefaultGroupPolicy(school, username, DefaultGroupPolicy{Inherit: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveAccountLinks(school, username, 61, []byte(`[{"id":62,"type":5}]`)); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
 func TestSingleCapabilityCheckMatchesEffectiveSnapshot(t *testing.T) {
 	st := openTestStore(t)
 	u := &User{Username: "student", School: "school", PersonType: 5}

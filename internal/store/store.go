@@ -2586,7 +2586,11 @@ func (s *Store) poolCandidates(db queryReader, school string, classID int64, rep
 	if replayOnly {
 		query += ` AND password<>''`
 	}
-	query += ` ORDER BY last_seen DESC,id DESC`
+	if classID == 0 {
+		query += ` ORDER BY class_id,class_name DESC`
+	} else {
+		query += ` ORDER BY last_seen DESC,id DESC`
+	}
 	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -2624,15 +2628,14 @@ func (s *Store) Pool(school string) ([]Class, error) {
 		return nil, err
 	}
 	classes := map[int64]string{}
-	scopes := map[string]*permissionScope{}
+	scopes := map[string]*poolSharing{}
 	for _, u := range users {
 		if u.ClassID <= 0 || (school != "" && u.School != "" && u.School != school) {
 			continue
 		}
-		// An already admitted class needs no further permission lookup unless
-		// this donor could improve its display name. Never cache denials or
-		// reuse another account's permission decision for a new class.
-		if name, ok := classes[u.ClassID]; ok && u.ClassName <= name {
+		// Candidates arrive with the preferred display name first. Stop
+		// resolving permissions for a class once one donor qualifies.
+		if _, ok := classes[u.ClassID]; ok {
 			continue
 		}
 		donorSchool := u.School
@@ -2641,17 +2644,17 @@ func (s *Store) Pool(school string) ([]Class, error) {
 		}
 		scope := scopes[donorSchool]
 		if scope == nil {
-			scope, err = newPermissionScope(tx, donorSchool)
+			scope, err = newPoolSharing(tx, donorSchool)
 			if err != nil {
 				return nil, err
 			}
 			scopes[donorSchool] = scope
 		}
-		accessResult, err := scope.resolve(u, nil, []access.Capability{access.CapPoolTimetableShare})
+		allowed, err := scope.allows(u)
 		if err != nil {
 			return nil, err
 		}
-		if !access.Effective(accessResult.Decisions, access.CapPoolTimetableShare) {
+		if !allowed {
 			continue
 		}
 		classes[u.ClassID] = u.ClassName
@@ -2671,29 +2674,37 @@ func (s *Store) UserCount() (int, error) {
 }
 
 func (s *Store) PoolContains(school string, classID int64) (bool, error) {
-	if classID <= 0 {
-		return false, nil
-	}
-	users, err := s.poolCandidates(s.db, school, classID, false, false)
-	if err != nil {
-		return false, err
-	}
-	for _, u := range users {
-		if u.ClassID == classID && (u.School == school || u.School == "") && s.SharesTimetable(school, u) {
-			return true, nil
-		}
-	}
-	return false, nil
+	user, err := s.classContributor(school, classID, false)
+	return user != nil, err
 }
 
 // OwnerForClass never uses an account that has opted out of sharing.
 func (s *Store) OwnerForClass(school string, classID int64) (*User, error) {
-	users, err := s.poolCandidates(s.db, school, classID, true, false)
+	return s.classContributor(school, classID, true)
+}
+
+func (s *Store) classContributor(school string, classID int64, replayOnly bool) (*User, error) {
+	if classID <= 0 {
+		return nil, nil
+	}
+	tx, err := s.beginRead()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	users, err := s.poolCandidates(tx, school, classID, replayOnly, false)
+	if err != nil {
+		return nil, err
+	}
+	if len(users) == 0 {
+		return nil, nil
+	}
+	scope, err := newPoolSharing(tx, school)
 	if err != nil {
 		return nil, err
 	}
 	for _, u := range users {
-		if u.ClassID == classID && u.Password != "" && (u.School == school || u.School == "") && s.SharesTimetable(school, u) {
+		if allowed, err := scope.allows(u); err == nil && allowed {
 			return u, nil
 		}
 	}

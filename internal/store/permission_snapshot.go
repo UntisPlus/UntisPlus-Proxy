@@ -75,12 +75,16 @@ func (p *permissionScope) userRole(u *User) (access.Role, error) {
 	if links.Guardian {
 		return access.Role("parent"), nil
 	}
-	if role, ok := p.roles[u.PersonType]; ok {
+	return p.personTypeRole(u.PersonType)
+}
+
+func (p *permissionScope) personTypeRole(personType int64) (access.Role, error) {
+	if role, ok := p.roles[personType]; ok {
 		return role, nil
 	}
-	role, err := p.resolveUserRole(p.school, u.PersonType)
+	role, err := p.resolveUserRole(p.school, personType)
 	if err == nil {
-		p.roles[u.PersonType] = role
+		p.roles[personType] = role
 	}
 	return role, err
 }

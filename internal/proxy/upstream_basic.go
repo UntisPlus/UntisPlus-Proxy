@@ -110,23 +110,6 @@ func (p *Proxy) prefersOwnUpstream(u *store.User, school, kind string, own bool)
 	}
 	return true
 }
-func (p *Proxy) basicMasterData(school, user string) bool {
-	u, err := p.store.GetUser(user)
-	if err != nil || u == nil || p.userSchool(u, p.opts.School) != school {
-		return false
-	}
-	r, err := p.store.ResolveEffective(school, u)
-	if err != nil || !r.Decisions[access.CapTimetableUpstreamView].Effective {
-		return false
-	}
-	for _, cap := range []access.Capability{access.CapPoolClassView, access.CapTimetableClassPooledView, access.CapTimetableClassBoostedRawView, access.CapTimetableTeacherReconstructedView, access.CapTimetableRoomReconstructedView, access.CapTimetableSubjectReconstructedView, access.CapTimetableTeacherBoostedRawView, access.CapTimetableRoomBoostedRawView, access.CapTimetableSubjectBoostedRawView, access.CapEventsTechnikView, access.CapEventsTechnikManage} {
-		if r.Decisions[cap].Effective {
-			return false
-		}
-	}
-	return true
-}
-
 func (p *Proxy) proxyLocalAllowed(school, user string, cap access.Capability) bool {
 	u, err := p.store.GetUser(user)
 	return err == nil && u != nil && p.userSchool(u, p.opts.School) == school && p.effective(u, school, cap)

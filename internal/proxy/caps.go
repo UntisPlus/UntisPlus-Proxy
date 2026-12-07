@@ -62,18 +62,11 @@ func withAbsenceCaps(can []any) []any {
 	return can
 }
 
-// viewerCaps returns the capability list a requester may see on one period.
+// viewerCapsWith returns the capability list a requester may see on one period.
 // The editor flag is the only thing that keeps write capabilities: being an
 // admin of this proxy is not the same as being allowed to write to Untis, and
 // the write-method gate would refuse the call anyway, so showing the editing UI
 // would just be a dead button.
-func (p *Proxy) viewerCaps(username string, can []any) []any {
-	return viewerCapsWith(p.isEditor(username), can)
-}
-
-// viewerCapsWith is viewerCaps with the editor flag already resolved. The
-// per-period path resolves it once per response instead of once per period,
-// which used to mean one permission query per lesson.
 func viewerCapsWith(canEdit bool, can []any) []any {
 	out := make([]any, 0, len(can)+1)
 	seen := make(map[string]bool, len(can))
@@ -99,53 +92,64 @@ func viewerCapsWith(canEdit bool, can []any) []any {
 // techniker viewing a synthetic event period adds the absence-register
 // capabilities the app needs to open the local editor.
 func (p *Proxy) capsInPeriod(username string, pd map[string]any) {
-	can, _ := pd["can"].([]any)
-	can = p.viewerCaps(username, can)
-	if isSyntheticEventPeriod(pd) && p.hasTechniker(username) {
-		if p.hasTechnikManage(username) {
-			can = withAbsenceCaps(can)
-		} else {
-			// View-only technikers can see event period/register data but must not
-			// be offered write controls by the client.
-			hasRead := false
-			for _, c := range can {
-				if s, ok := c.(string); ok && s == readStudAbsenceCap {
-					hasRead = true
-					break
+	p.periodCapRewriter(username)(pd)
+}
+
+// Keep capability decisions local to one response. In particular, a cold
+// timetable can contain hundreds of periods but still needs one editor check.
+func (p *Proxy) periodCapRewriter(username string) func(map[string]any) {
+	canEdit := p.isEditor(username)
+	var checkedTechnik, canSeeTechnik, canManageTechnik bool
+	return func(pd map[string]any) {
+		can, _ := pd["can"].([]any)
+		can = viewerCapsWith(canEdit, can)
+		if isSyntheticEventPeriod(pd) {
+			if !checkedTechnik {
+				canSeeTechnik = p.hasTechniker(username)
+				canManageTechnik = canSeeTechnik && p.hasTechnikManage(username)
+				checkedTechnik = true
+			}
+			if canManageTechnik {
+				can = withAbsenceCaps(can)
+			} else if canSeeTechnik {
+				// View-only technikers can open the register.
+				hasRead := false
+				for _, c := range can {
+					if s, ok := c.(string); ok && s == readStudAbsenceCap {
+						hasRead = true
+						break
+					}
+				}
+				if !hasRead {
+					can = append(can, readStudAbsenceCap)
 				}
 			}
-			if !hasRead {
-				can = append(can, readStudAbsenceCap)
-			}
 		}
+		pd["can"] = can
 	}
-	pd["can"] = can
 }
 
 // viewerBody applies viewerCaps to every period of a raw getTimetable2017
 // answer. A body it cannot parse is passed through unchanged.
 func (p *Proxy) viewerBody(username string, b []byte) []byte {
-	var doc map[string]any
+	var doc map[string]json.RawMessage
 	if json.Unmarshal(b, &doc) != nil {
 		return b
 	}
-	result, _ := doc["result"].(map[string]any)
-	if result == nil {
+	var result map[string]json.RawMessage
+	if json.Unmarshal(doc["result"], &result) != nil {
 		return b
 	}
-	timetable, _ := result["timetable"].(map[string]any)
-	if timetable == nil {
+	timetable, ok := p.applyViewerCaps(username, result["timetable"])
+	if !ok {
 		return b
 	}
-	periods, _ := timetable["periods"].([]any)
-	if len(periods) == 0 {
+	result["timetable"] = timetable
+	raw, err := json.Marshal(result)
+	if err != nil {
 		return b
 	}
-	for _, raw := range periods {
-		if pd, ok := raw.(map[string]any); ok {
-			p.capsInPeriod(username, pd)
-		}
-	}
+	doc["result"] = raw
 	out, err := json.Marshal(doc)
 	if err != nil {
 		return b

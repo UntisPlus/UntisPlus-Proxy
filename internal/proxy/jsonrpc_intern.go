@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"untis-proxy/internal/access"
 	"untis-proxy/internal/store"
 	"untis-proxy/internal/untis"
 )
@@ -568,139 +569,125 @@ func (p *Proxy) keyLogin(w http.ResponseWriter, r *http.Request, school string, 
 // subjects the requesting user is allowed to reconstruct are displayAllowed.
 // Element reconstruction access is granted per type (TEACHER/ROOM/SUBJECT) via
 // a per-user override or the global switch; un-granted types stay hidden.
-func (p *Proxy) markPooledElementsDisplayable(school string, body []byte, username string) []byte {
-	if p.basicMasterData(school, username) {
-		return body
-	}
-	return p.injectTechnikClass(username, p.markPooledElementsDisplayableInner(school, body, username))
+type catalogueAccess struct {
+	student                                         bool
+	classID                                         int64
+	pool, classRaw, teacherRaw, roomRaw, subjectRaw bool
+	teacherRecon, roomRecon, subjectRecon           bool
+	technik                                         bool
 }
 
-func (p *Proxy) markPooledElementsDisplayableInner(school string, body []byte, username string) []byte {
-	var resp struct {
-		Result struct {
-			MasterData struct {
-				Klassen []struct {
-					ID          int64 `json:"id"`
-					Displayable bool  `json:"displayable"`
-				} `json:"klassen"`
-				Teachers []struct {
-					ID             int64 `json:"id"`
-					DisplayAllowed bool  `json:"displayAllowed"`
-				} `json:"teachers"`
-				Rooms []struct {
-					ID             int64 `json:"id"`
-					DisplayAllowed bool  `json:"displayAllowed"`
-				} `json:"rooms"`
-				Subjects []struct {
-					ID             int64 `json:"id"`
-					DisplayAllowed bool  `json:"displayAllowed"`
-				} `json:"subjects"`
-			} `json:"masterData"`
-		} `json:"result"`
+func (p *Proxy) catalogueAccess(school, username string) (catalogueAccess, error) {
+	if username == "" || username == "#anonymous#" {
+		return catalogueAccess{}, nil
 	}
-	if err := json.Unmarshal(body, &resp); err != nil || resp.Result.MasterData.Klassen == nil {
-		return body
+	u, err := p.store.GetUser(username)
+	if err != nil || u == nil || p.userSchool(u, school) != school {
+		return catalogueAccess{}, err
 	}
-	var m map[string]any
-	if err := json.Unmarshal(body, &m); err != nil {
-		return body
+	resolved, err := p.store.ResolveEffective(school, u)
+	if err != nil {
+		return catalogueAccess{}, err
 	}
-	// One pool read instead of a PoolContains query per class.
-	pooled := map[int64]bool{}
-	if classes, err := p.store.Pool(school); err == nil {
-		for _, c := range classes {
-			pooled[c.ID] = true
-		}
+	has := func(cap access.Capability) bool { return resolved.Decisions[cap].Effective }
+	view := catalogueAccess{
+		student:      u.PersonType == 5,
+		classID:      u.ClassID,
+		pool:         has(access.CapPoolClassView) || has(access.CapTimetableClassPooledView),
+		classRaw:     has(access.CapTimetableClassBoostedRawView),
+		teacherRaw:   has(access.CapTimetableTeacherBoostedRawView),
+		roomRaw:      has(access.CapTimetableRoomBoostedRawView),
+		subjectRaw:   has(access.CapTimetableSubjectBoostedRawView),
+		teacherRecon: has(access.CapTimetableTeacherReconstructedView),
+		roomRecon:    has(access.CapTimetableRoomReconstructedView),
+		subjectRecon: has(access.CapTimetableSubjectReconstructedView),
 	}
-	if len(pooled) == 0 {
-		// Even without pooled classes, boosted/recon element visibility may be relevant;
-		// continue with empty pooled map.
+	technikView := has(access.CapEventsTechnikView) || has(access.CapEventsTechnikManage)
+	basic := has(access.CapTimetableUpstreamView) && !technikView && !view.pool &&
+		!view.classRaw && !view.teacherRaw && !view.roomRaw && !view.subjectRaw &&
+		!view.teacherRecon && !view.roomRecon && !view.subjectRecon
+	if basic {
+		return catalogueAccess{}, nil
 	}
-	result, _ := m["result"].(map[string]any)
-	md, _ := result["masterData"].(map[string]any)
+	view.technik = technikView || has(access.CapEventsTechnikAttendanceRead) || has(access.CapEventsTechnikAttendanceWrite)
+	return view, nil
+}
 
-	setDisplayable := func(listKey string, want func(id int64) bool, flag string) {
-		items, _ := md[listKey].([]any)
-		for _, item := range items {
-			ci, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			idf, ok := ci["id"].(float64)
-			if !ok {
-				continue
-			}
-			ci[flag] = want(int64(idf))
-		}
-	}
+func (c catalogueAccess) usesPool() bool {
+	return c.student && c.pool && !c.classRaw
+}
 
-	// v2: anonymous sessions never receive proxy-pooled or reconstructed supplements.
-	if username == "#anonymous#" {
-		out, err := json.Marshal(m)
-		if err != nil {
-			return body
-		}
-		return out
-	}
+func (c catalogueAccess) usesRecon() bool {
+	return c.student && ((c.teacherRecon && !c.teacherRaw) ||
+		(c.roomRecon && !c.roomRaw) || (c.subjectRecon && !c.subjectRaw))
+}
 
-	requester, _ := p.store.GetUser(username)
-	// Non-student/teacher/staff accounts: keep stock upstream display flags untouched
-	// (they are served raw through their own/upstream behavior in v2-compatible paths).
-	if requester == nil || requester.PersonType != 5 {
-		out, err := json.Marshal(m)
-		if err != nil {
-			return body
-		}
-		return out
-	}
-
-	st := p.stateFor(school)
-	canPoolView := p.canViewPool(requester, school)
-	classBoosted := p.canViewClassBoosted(requester, school)
-	teacherBoosted := p.canViewTeacherBoosted(requester, school)
-	roomBoosted := p.canViewRoomBoosted(requester, school)
-	subjectBoosted := p.canViewSubjectBoosted(requester, school)
-	teacherRecon := p.canViewTeacherRecon(requester, school)
-	roomRecon := p.canViewRoomRecon(requester, school)
-	subjectRecon := p.canViewSubjectRecon(requester, school)
-
-	// Pooled classes are visible if pooled view capability is effective (or legacy baseline),
-	// or if class boosted-raw is effective (all classes selectable). Own class remains visible
-	// if upstream already marked it, but we still normalize explicitly here.
-	setDisplayable("klassen", func(id int64) bool {
-		if classBoosted {
-			return true
-		}
-		if pooled[id] && canPoolView {
-			return true
-		}
-		// preserve own class visibility as a safe baseline
-		if id == requester.ClassID && id > 0 {
-			return true
-		}
+func (p *Proxy) applyCatalogue(school string, md map[string]any, view catalogueAccess, classes []store.Class) bool {
+	if md == nil {
 		return false
-	}, "displayable")
+	}
+	changed := false
+	if _, ok := md["klassen"].([]any); ok && view.student {
+		pooled := make(map[int64]bool, len(classes))
+		for _, class := range classes {
+			pooled[class.ID] = true
+		}
+		var recon *elementDB
+		if view.usesRecon() {
+			recon = p.stateFor(school).recon
+		}
+		setDisplayable := func(list, flag string, allowed func(int64) bool) {
+			items, _ := md[list].([]any)
+			for _, item := range items {
+				entry, _ := item.(map[string]any)
+				if id, ok := entry["id"].(float64); ok {
+					entry[flag] = allowed(int64(id))
+				}
+			}
+		}
+		setDisplayable("klassen", "displayable", func(id int64) bool {
+			return view.classRaw || pooled[id] || (id > 0 && id == view.classID)
+		})
+		setDisplayable("teachers", "displayAllowed", func(id int64) bool {
+			return view.teacherRaw || (view.teacherRecon && recon != nil && recon.has("TEACHER", id))
+		})
+		setDisplayable("rooms", "displayAllowed", func(id int64) bool {
+			return view.roomRaw || (view.roomRecon && recon != nil && recon.has("ROOM", id))
+		})
+		setDisplayable("subjects", "displayAllowed", func(id int64) bool {
+			return view.subjectRaw || (view.subjectRecon && recon != nil && recon.has("SUBJECT", id))
+		})
+		changed = true
+	}
+	if view.technik && ensureTechnikClass(md) {
+		bumpMasterTimestamp(md)
+		changed = true
+	}
+	return changed
+}
 
-	setDisplayable("teachers", func(id int64) bool {
-		if teacherBoosted {
-			return true
-		}
-		return teacherRecon && st.recon.has("TEACHER", id)
-	}, "displayAllowed")
-	setDisplayable("rooms", func(id int64) bool {
-		if roomBoosted {
-			return true
-		}
-		return roomRecon && st.recon.has("ROOM", id)
-	}, "displayAllowed")
-	setDisplayable("subjects", func(id int64) bool {
-		if subjectBoosted {
-			return true
-		}
-		return subjectRecon && st.recon.has("SUBJECT", id)
-	}, "displayAllowed")
-
-	out, err := json.Marshal(m)
+func (p *Proxy) markPooledElementsDisplayable(school string, body []byte, username string) []byte {
+	view, err := p.catalogueAccess(school, username)
+	if err != nil || (!view.student && !view.technik) {
+		return body
+	}
+	var doc map[string]any
+	if json.Unmarshal(body, &doc) != nil {
+		return body
+	}
+	result, _ := doc["result"].(map[string]any)
+	md, _ := result["masterData"].(map[string]any)
+	if md == nil {
+		return body
+	}
+	var classes []store.Class
+	if view.usesPool() {
+		classes, _ = p.store.Pool(school)
+	}
+	if !p.applyCatalogue(school, md, view, classes) {
+		return body
+	}
+	out, err := json.Marshal(doc)
 	if err != nil {
 		return body
 	}
@@ -1048,7 +1035,7 @@ func (p *Proxy) getTimetable2017(w http.ResponseWriter, r *http.Request, school 
 		return
 	}
 	if p.canBoostedRawForTimetable(requester, school, pr.Type, ownReq) {
-		if p.serveRawFromBoostedSource(w, r, school, id, requesterName, requester, pr, body) {
+		if p.serveRawFromBoostedSource(w, school, id, requesterName, requester, pr, body) {
 			return
 		}
 	}
@@ -1228,11 +1215,7 @@ func (p *Proxy) withRequesterMasterData(school, username string, b []byte) []byt
 // serveRawFromBoostedSource serves timetable requests (CLASS/STUDENT/TEACHER/
 // ROOM/SUBJECT) raw from the saved teacher accounts when the requester has the
 // effective boosted-raw capability for this specific target/mode.
-func (p *Proxy) serveRawFromBoostedSource(w http.ResponseWriter, r *http.Request, school string, id json.RawMessage, requesterName string, requester *store.User, pr timetableParams, body []byte) bool {
-	ownReq := p.ownsTimetable(requester, pr)
-	if !p.canBoostedRawForTimetable(requester, school, pr.Type, ownReq) {
-		return false
-	}
+func (p *Proxy) serveRawFromBoostedSource(w http.ResponseWriter, school string, id json.RawMessage, requesterName string, requester *store.User, pr timetableParams, body []byte) bool {
 	owner := p.boostedSource(school)
 	if owner == nil {
 		return false
@@ -1498,8 +1481,9 @@ func (p *Proxy) serveElementTimetable(w http.ResponseWriter, r *http.Request, sc
 		}
 	}
 	periods = append(periods, eventPeriods...)
+	rewriteCaps := p.periodCapRewriter(requesterName)
 	for _, pd := range periods {
-		p.capsInPeriod(requesterName, pd)
+		rewriteCaps(pd)
 	}
 	out := map[string]any{
 		"jsonrpc": "2.0",
@@ -1587,31 +1571,31 @@ func (p *Proxy) cacheRawMasterData(school string, body []byte) {
 // without a fresh login, and keeps a boosted user's flags out of everyone
 // else's menus.
 func (p *Proxy) rewrittenMasterData(school, username string) map[string]any {
+	var classes []store.Class
+	view, _ := p.catalogueAccess(school, username)
+	if view.usesPool() {
+		classes, _ = p.store.Pool(school)
+	}
+	return p.masterDataForView(school, view, classes)
+}
+
+func (p *Proxy) masterDataForView(school string, view catalogueAccess, classes []store.Class) map[string]any {
 	p.mdRawMu.Lock()
 	raw := p.mdRaw[school]
 	p.mdRawMu.Unlock()
 	if len(raw) == 0 {
 		return nil
 	}
-	if username != "" {
-		// markPooledElementsDisplayable decodes its own copy, so the cached
-		// raw body stays pristine for the next request.
-		if rewritten := p.markPooledElementsDisplayable(school, raw, username); !bytes.Equal(rewritten, raw) {
-			raw = rewritten
-		}
+	var envelope struct {
+		Result struct {
+			MasterData map[string]any `json:"masterData"`
+		} `json:"result"`
 	}
-	var m map[string]any
-	if json.Unmarshal(raw, &m) != nil {
+	if json.Unmarshal(raw, &envelope) != nil || envelope.Result.MasterData == nil {
 		return nil
 	}
-	result, _ := m["result"].(map[string]any)
-	if result == nil {
-		return nil
-	}
-	md, _ := result["masterData"].(map[string]any)
-	if md == nil {
-		return nil
-	}
+	md := envelope.Result.MasterData
+	p.applyCatalogue(school, md, view, classes)
 	md["timeStamp"] = time.Now().UnixMilli()
 	return md
 }
@@ -1637,46 +1621,32 @@ func (p *Proxy) dropViewerMasterData(school string) {
 
 // viewerMasterDataBytes returns the viewer's masterData object as JSON,
 // caching the expensive rewrite across requests. Every input that can change
-// the result is part of the key: the user, their permissions, and the pooled
-// class set. Recon users are not cached because their visible element set grows
-// while the background scan advances; boosted users bypass recon entirely.
+// the result is part of the key: the user, their individual catalogue
+// permissions, and the pooled class set when it affects visibility.
 func (p *Proxy) viewerMasterDataBytes(school, username string) []byte {
 	if school == "" || username == "" {
 		return nil
 	}
-	boosted := p.isBoosted(username)
-	isStudent := false
-	if u, _ := p.store.GetUser(username); u != nil {
-		isStudent = u.PersonType == 5
+	view, err := p.catalogueAccess(school, username)
+	if err != nil {
+		return nil
 	}
-	if isStudent && !boosted {
-		if recon, _ := p.store.ReconAccess(username, "TEACHER"); recon {
-			return marshalViewerMasterData(p.rewrittenMasterData(school, username))
+	var classes []store.Class
+	if view.usesPool() {
+		classes, err = p.store.Pool(school)
+		if err != nil {
+			return marshalViewerMasterData(p.masterDataForView(school, view, nil))
 		}
+	}
+	if view.usesRecon() {
+		// The set of reconstructed elements can grow between requests.
+		return marshalViewerMasterData(p.masterDataForView(school, view, classes))
 	}
 	var key strings.Builder
-	key.WriteString(school)
-	key.WriteByte(0)
-	key.WriteString(username)
-	key.WriteByte(0)
-	if boosted {
-		key.WriteByte('b')
-	}
-	if p.isEditor(username) {
-		key.WriteByte('e')
-	}
-	if p.hasTechniker(username) {
-		key.WriteByte('t')
-	}
-	if isStudent {
-		key.WriteByte('s')
-	}
-	key.WriteByte(0)
-	if classes, err := p.store.Pool(school); err == nil {
-		for _, c := range classes {
-			key.WriteString(strconv.FormatInt(c.ID, 10))
-			key.WriteByte(',')
-		}
+	fmt.Fprintf(&key, "%s\x00%s\x00%v\x00", school, username, view)
+	for _, class := range classes {
+		key.WriteString(strconv.FormatInt(class.ID, 10))
+		key.WriteByte(',')
 	}
 	k := key.String()
 	p.mdViewMu.Lock()
@@ -1685,7 +1655,7 @@ func (p *Proxy) viewerMasterDataBytes(school, username string) []byte {
 		return b
 	}
 	p.mdViewMu.Unlock()
-	b := marshalViewerMasterData(p.rewrittenMasterData(school, username))
+	b := marshalViewerMasterData(p.masterDataForView(school, view, classes))
 	if b == nil {
 		return nil
 	}
@@ -1750,25 +1720,23 @@ func (p *Proxy) applyViewerCaps(username string, ttRaw []byte) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
-	var periods []map[string]any
+	var periods []json.RawMessage
 	if json.Unmarshal(periodsRaw, &periods) != nil || len(periods) == 0 {
 		return nil, false
 	}
-	canEdit := p.isEditor(username)
-	var techniker *bool
-	for _, pd := range periods {
-		can, _ := pd["can"].([]any)
-		can = viewerCapsWith(canEdit, can)
-		if isSyntheticEventPeriod(pd) {
-			if techniker == nil {
-				t := p.hasTechniker(username)
-				techniker = &t
+	rewriteCaps := p.periodCapRewriter(username)
+	for i, raw := range periods {
+		var pd map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if decoder.Decode(&pd) == nil && pd != nil {
+			rewriteCaps(pd)
+			updated, err := json.Marshal(pd)
+			if err != nil {
+				return nil, false
 			}
-			if *techniker {
-				can = withAbsenceCaps(can)
-			}
+			periods[i] = updated
 		}
-		pd["can"] = can
 	}
 	pb, err := json.Marshal(periods)
 	if err != nil {

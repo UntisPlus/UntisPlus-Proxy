@@ -58,10 +58,9 @@ func (p *Proxy) health() (all []schoolHealth, ok bool) {
 		}
 		seen[sc.Name] = true
 		h := schoolHealth{School: sc.Name, ScanTarget: reconHorizon()}
-		if pool, err := p.store.Pool(sc.Name); err == nil {
-			h.Classes = len(pool)
-		}
-		progress := p.reconProgress(sc.Name)
+		pool, _ := p.store.Pool(sc.Name)
+		h.Classes = len(pool)
+		progress := p.reconProgressForClasses(sc.Name, pool)
 		h.ScanScanned, _ = progress["scanned"].(int)
 		h.ScanStale, _ = progress["stale"].(int)
 		st := p.stateFor(sc.Name)
