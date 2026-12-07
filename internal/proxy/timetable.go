@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -163,19 +162,6 @@ const maxTTCacheEntries = 2000
 func (c *ttCache) Delete(k string) {
 	c.mu.Lock()
 	delete(c.m, k)
-	c.mu.Unlock()
-}
-
-// DeletePrefix removes every entry whose key starts with prefix. Class
-// responses are keyed 2017|school|class|start|end, so a detected change drops
-// every cached window for that class in one pass.
-func (c *ttCache) DeletePrefix(prefix string) {
-	c.mu.Lock()
-	for k := range c.m {
-		if strings.HasPrefix(k, prefix) {
-			delete(c.m, k)
-		}
-	}
 	c.mu.Unlock()
 }
 

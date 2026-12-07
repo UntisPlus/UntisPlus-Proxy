@@ -396,6 +396,13 @@ being boosted: if you do not see it, the user does not hold `editor` (check
 
 ## Health and monitoring
 
+Open **System settings → Timetable tools** in the admin dashboard to see
+per-school polling, reconstruction coverage, and 24-hour notification
+delivery timing. The timer starts when the proxy detects and queues a change
+and ends when the outbox records the delivery as sent. The panel can also check
+for class timetable changes immediately, resume reconstruction, or rebuild
+it from the start of the school year.
+
 ```
 GET /status     # cheap liveness probe
 GET /healthz    # 200 while every school with pooled classes is being polled, else 503

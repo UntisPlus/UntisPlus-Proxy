@@ -142,7 +142,7 @@ func TestClassDayCacheServesCoveredRange(t *testing.T) {
 			"text": map[string]any{"lesson": "Mathe"}},
 		{"id": float64(2), "startDateTime": "2026-11-10T08:00:00Z", "endDateTime": "2026-11-10T08:45:00Z",
 			"text": map[string]any{"lesson": "Deutsch"}},
-	})
+	}, time.Now())
 
 	rec := internReq(t, p, "getTimetable2017", "dee", internBody("getTimetable2017",
 		ttParam(5000, "CLASS", "2026-11-10", "2026-11-10", "dee")))
@@ -168,7 +168,7 @@ func TestClassDayCacheRequiresCompleteCoverage(t *testing.T) {
 	seedRawMasterData(t, p)
 	p.rememberClassPeriods("testschool", 5000, "2026-11-09", "2026-11-11", []map[string]any{
 		{"id": float64(1), "startDateTime": "2026-11-09T08:00:00Z", "endDateTime": "2026-11-09T08:45:00Z"},
-	})
+	}, time.Now())
 	if _, ok := p.classBodyFromDays("testschool", 5000, "2026-11-09", "2026-11-13"); ok {
 		t.Error("a partially covered range was served from the day cache")
 	}
@@ -337,7 +337,7 @@ func TestBoostedClassTimetableServedFromWarmCache(t *testing.T) {
 		{"id": float64(1), "startDateTime": "2026-11-09T08:00:00Z", "endDateTime": "2026-11-09T08:45:00Z",
 			"text": map[string]any{"lesson": "Mathe"},
 			"can":  []any{"READ_LESSONTOPIC", "WRITE_LESSONTOPIC"}},
-	})
+	}, time.Now())
 
 	rec := internReq(t, p, "getTimetable2017", "dee", internBody("getTimetable2017",
 		ttParam(5000, "CLASS", "2026-11-09", "2026-11-15", "dee")))
@@ -414,7 +414,7 @@ func TestBoostedStudentTimetableServedFromWarmCache(t *testing.T) {
 		{"id": float64(1), "startDateTime": "2026-11-09T08:00:00Z", "endDateTime": "2026-11-09T08:45:00Z",
 			"text": map[string]any{"lesson": "Mathe"},
 			"can":  []any{"READ_LESSONTOPIC", "WRITE_LESSONTOPIC"}},
-	})
+	}, time.Now())
 
 	rec := internReq(t, p, "getTimetable2017", "dee", internBody("getTimetable2017",
 		ttParam(7, "STUDENT", "2026-11-09", "2026-11-14", "dee")))

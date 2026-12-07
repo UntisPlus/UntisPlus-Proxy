@@ -70,6 +70,7 @@ type Proxy struct {
 	tt               *ttCache
 	classDays        *classDayCache
 	studentDays      *classDayCache
+	outboxWake       chan struct{}
 
 	// flights collapses concurrent cold class fetches. Only the leader talks to
 	// upstream; followers reuse its body (and thereby the cache entry it writes).
@@ -143,6 +144,12 @@ type schoolState struct {
 	pollFails   int64
 	lastPoll    time.Time
 	lastPollOK  time.Time
+	pollRunning atomic.Bool
+
+	timetableMu      sync.RWMutex
+	lastClassChange  map[int64]time.Time
+	lastSchoolChange time.Time
+	reconRunning     atomic.Bool
 
 	recon *elementDB
 
@@ -195,6 +202,7 @@ func New(st *store.Store, uc *untis.Client, sm *session.Manager, opts Options) *
 		tt:          newTTCache(opts.TTL),
 		classDays:   newClassDayCache(),
 		studentDays: newClassDayCache(),
+		outboxWake:  make(chan struct{}, 1),
 		mdView:      map[string][]byte{},
 		hub:         newNotifyHub(),
 		schools:     map[string]*schoolState{},

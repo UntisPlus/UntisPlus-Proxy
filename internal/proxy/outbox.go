@@ -83,6 +83,8 @@ func (p *Proxy) StartOutboxWorker(interval time.Duration, done <-chan struct{}) 
 			return
 		case <-t.C:
 			p.drainOutbox()
+		case <-p.outboxWake:
+			p.drainOutbox()
 		case <-prune.C:
 			p.pruneOutbox(time.Now())
 		}

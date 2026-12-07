@@ -274,6 +274,7 @@ input:not([type=checkbox]):not([type=radio]),select{min-height:38px}.help-icon{w
               <button class="secondary mini" onclick="showView('access')">Permissions</button>
               <button class="secondary mini" onclick="showView('users')">Users</button>
               <button class="secondary mini" onclick="showView('notifications')">Notifications</button>
+              <button class="secondary mini" onclick="showView('operations')">Timetable tools</button>
             </div>
           </div>
           <div class="panel">
@@ -888,6 +889,18 @@ input:not([type=checkbox]):not([type=radio]),select{min-height:38px}.help-icon{w
         <h2 class="section-title">System settings</h2>
         <p class="section-sub">Inspect pooled class coverage, review admin audit history, and debug live timetable streams and delivery state.</p>
 
+        <div class="panel mb">
+          <div class="panel-header"><div><h3>Timetable tools</h3><p class="desc">Inspect recent delivery timing, check for changes, or update reconstructed teacher, room and subject views.</p></div><button class="secondary mini" onclick="loadTimetableTools()">Refresh statistics</button></div>
+          <div class="row mb">
+            <label class="field">School<select id="timetableToolsSchool" onchange="loadTimetableTools()"></select></label>
+            <button id="timetablePoll" onclick="runTimetableTool('poll')">Check for timetable changes</button>
+            <button class="secondary" id="timetableRecon" onclick="runTimetableTool('recon')">Refresh reconstruction</button>
+            <button class="secondary" id="timetableRebuild" onclick="runTimetableTool('rebuild')">Rebuild reconstruction</button>
+          </div>
+          <div class="grid cards mb" id="timetableStats"></div>
+          <p class="small" role="status" id="timetableToolsMessage"></p>
+        </div>
+
         <div class="grid two">
           <div class="panel">
             <div class="panel-header"><div><h3>Pooled classes</h3><p class="desc">Classes available in the reconstruction/pool for a school. A class appears once a student of that class has logged in and coverage is established.</p></div><button class="secondary mini" onclick="loadPool()">Refresh</button></div>
@@ -1011,6 +1024,7 @@ function showView(name){
   });
   $('viewTitle').textContent = viewTitles[name] || 'Dashboard';
   if(location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
+  if(name==='operations')loadTimetableTools();
 }
 window.addEventListener('hashchange', () => {
   const name = (location.hash || '#overview').slice(1);
@@ -1457,7 +1471,7 @@ async function renderCards(){
   c.insertAdjacentHTML('beforeend', card('Failed deliveries', ob.dead, ob.dead ? 'warn' : ''));
   c.insertAdjacentHTML('beforeend', card('Delivered', ob.sent));
 
-  const ids = ['whSchool','ntfySchool','tokSchool','poolSchool','evSchool','rmSchool','abSchool','sseSchool','v2School','v2UGSchool','v2AnonSchool'];
+  const ids = ['whSchool','ntfySchool','tokSchool','poolSchool','evSchool','rmSchool','abSchool','sseSchool','v2School','v2UGSchool','v2AnonSchool','timetableToolsSchool'];
   for(const id of ids) fillSchoolSelect(id);
   fillSchoolSelect('outSchool', {includeAll:true, allLabel:'all schools (global)'});
   fillSchoolDatalist();
@@ -1884,6 +1898,45 @@ async function loadOutboxInfo(){
     // fallback to status outbox summary
     $('outboxOut').textContent = status && status.outbox ? JSON.stringify(status.outbox, null, 2) : ('Outbox details unavailable: '+e.message);
   }
+}
+
+let timetableToolsTimer;
+async function loadTimetableTools(){
+ const select=$('timetableToolsSchool'),out=$('timetableStats'),message=$('timetableToolsMessage');
+ if(!select||!out)return;
+ clearTimeout(timetableToolsTimer);
+ if(!select.value)fillSchoolSelect('timetableToolsSchool');
+ const school=select.value||defaultSchool();
+ if(!school)return;
+ try{
+  const d=await api('GET','timetable-tools?school='+encodeURIComponent(school));
+  if(d.error||!d.poll||!d.notifications)throw new Error(d.error||'Statistics unavailable.');
+  if((select.value||defaultSchool())!==school)return;
+  const poll=d.poll,n=d.notifications,recon=d.recon||{},elements=d.elements||{};
+  const speed=n.meanSeconds==null?'N/A':n.meanSeconds.toFixed(1)+' s';
+  out.innerHTML=card('Poll attempts since restart',poll.attempts)+card('Polls with changes',poll.changes)+
+    card('Failed polls',poll.failures,poll.failures?'warn':'')+
+    card('Notifications sent / queued · 24h',n.sent+' / '+n.queued)+
+    card('Mean delivery time · 24h',speed)+card('Slowest delivery · 24h',n.maxSeconds==null?'N/A':n.maxSeconds+' s')+
+    card('Classes scanned / pooled', (recon.scanned||0)+' / '+(recon.classes||0))+
+    card('Teachers / rooms / subjects',[elements.TEACHER||0,elements.ROOM||0,elements.SUBJECT||0].join(' / '));
+  $('timetablePoll').disabled=!!(d.blocked||poll.running);
+  $('timetableRecon').disabled=$('timetableRebuild').disabled=!!(d.blocked||d.reconRunning);
+  const last=poll.lastSuccessAt&&!poll.lastSuccessAt.startsWith('0001')?new Date(poll.lastSuccessAt).toLocaleString():'No successful poll since restart';
+  message.textContent=(d.blocked?'School is blocked. ':poll.running?'Checking timetables. ':'')+
+    (d.reconRunning?'Reconstruction scan running. ':'')+'Last successful poll · '+last+(n.dead?' · '+n.dead+' failed deliveries in 24h':'');
+  if((poll.running||d.reconRunning)&&$('view-operations').classList.contains('active'))timetableToolsTimer=setTimeout(loadTimetableTools,2000);
+ }catch(e){message.textContent=e.message;}
+}
+async function runTimetableTool(action){
+ const school=$('timetableToolsSchool').value||defaultSchool(),message=$('timetableToolsMessage');
+ if(!school)return;
+ if(action==='rebuild'&&!confirm('Rebuild reconstruction for '+school+' from the start of the school year? This can take a while.'))return;
+ try{
+  const result=await api('POST','timetable-tools?school='+encodeURIComponent(school),{action});
+  if(result.error||!result.started)throw new Error(result.error||'Action could not start.');
+  await loadTimetableTools();
+ }catch(e){message.textContent=e.message;}
 }
 
 let sseEventSource = null;
@@ -2648,6 +2701,7 @@ async function refreshDashboard(){
     anonymous: loadAnonymous,
     access: loadAccessAll,
     outbox: loadOutboxInfo,
+    timetableTools: ()=>location.hash==='#operations'?loadTimetableTools():null,
     eventPickers: loadEventPickers,
     eventAbsences: loadEventAbsences,
   };

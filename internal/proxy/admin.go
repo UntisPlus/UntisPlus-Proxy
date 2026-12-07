@@ -173,6 +173,8 @@ func (p *Proxy) handleAdmin(w http.ResponseWriter, r *http.Request) {
 		p.adminAudit(w, r)
 	case parts[0] == "recon":
 		p.adminRecon(w, r, parts[1:])
+	case parts[0] == "timetable-tools" && len(parts) == 1:
+		p.adminTimetableTools(w, r)
 	case parts[0] == "rooms":
 		p.adminRooms(w, r, parts[1:])
 	case parts[0] == "updates":
@@ -2007,13 +2009,11 @@ func (p *Proxy) adminRecon(w http.ResponseWriter, r *http.Request, parts []strin
 		if len(parts) > 1 && parts[1] != "" {
 			school = parts[1]
 		}
-		if err := p.store.ClearReconScan(school); err != nil {
-			p.writeJSON(w, map[string]any{"error": "store error"})
+		ys, ye := schoolYearRange(time.Now())
+		if !p.startSchoolRecon(school, ys, ye, true) {
+			writeJSONError(w, http.StatusConflict, "a reconstruction scan is already running")
 			return
 		}
-		p.RequestRescan()
-		ys, ye := schoolYearRange(time.Now())
-		go p.StartRecon(school, ys, ye)
 		p.audit(r, school, "recon.rescan", school, ys+".."+ye)
 		p.writeJSON(w, map[string]any{"rescan": "started", "school": school})
 		return
@@ -2023,14 +2023,15 @@ func (p *Proxy) adminRecon(w http.ResponseWriter, r *http.Request, parts []strin
 		school = parts[0]
 	}
 	st := p.stateFor(school)
-	st.recon.snapshot()
+	counts := st.recon.counts()
 	p.writeJSON(w, map[string]any{
 		"school":   school,
-		"teachers": len(st.recon.teachers),
-		"rooms":    len(st.recon.rooms),
-		"subjects": len(st.recon.subjects),
-		"counts":   st.recon.counts(),
+		"teachers": counts["TEACHER"],
+		"rooms":    counts["ROOM"],
+		"subjects": counts["SUBJECT"],
+		"counts":   counts,
 		"scan":     p.reconProgress(school),
+		"running":  st.reconRunning.Load(),
 	})
 }
 

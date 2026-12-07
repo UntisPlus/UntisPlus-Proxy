@@ -111,6 +111,9 @@ func (c *classDayCache) putWindow(school string, classID int64, start, end strin
 	}
 	for d := s; !d.After(e); d = d.AddDate(0, 0, 1) {
 		ds := d.Format("2006-01-02")
+		if previous, ok := days[ds]; ok && previous.at.After(at) {
+			continue
+		}
 		days[ds] = classDay{periods: byDay[ds], at: at}
 	}
 	if len(days) > maxClassDayEntries {
@@ -219,11 +222,11 @@ func (p *Proxy) cachedClassPeriods(school string, classID int64, start, end stri
 // answered locally. It is called at the classPeriods level, never inside the
 // chunk fetcher: a recon sweep fetches a school year in chunks and must not
 // fill the day cache with data no app request will read.
-func (p *Proxy) rememberClassPeriods(school string, classID int64, start, end string, periods []map[string]any) {
+func (p *Proxy) rememberClassPeriods(school string, classID int64, start, end string, periods []map[string]any, at time.Time) {
 	if _, ok := dayWindowSpan(start, end); !ok {
 		return
 	}
-	p.classDays.putWindow(school, classID, start, end, periods, time.Now())
+	p.classDays.putWindow(school, classID, start, end, periods, at)
 }
 
 // classTimetableCacheKey is intentionally school-scoped. The disabled cache
@@ -231,6 +234,37 @@ func (p *Proxy) rememberClassPeriods(school string, classID int64, start, end st
 // school's timetable to another in a multi-school deployment.
 func classTimetableCacheKey(school string, classID int64, start, end string) string {
 	return fmt.Sprintf("2017|%s|%d|%s|%s", school, classID, start, end)
+}
+
+func (s *schoolState) markTimetableChange(classID int64) {
+	s.timetableMu.Lock()
+	defer s.timetableMu.Unlock()
+	if s.lastClassChange == nil {
+		s.lastClassChange = map[int64]time.Time{}
+	}
+	now := time.Now()
+	s.lastClassChange[classID] = now
+	s.lastSchoolChange = now
+}
+
+func (s *schoolState) timetableChangedAt(classID int64) time.Time {
+	s.timetableMu.RLock()
+	defer s.timetableMu.RUnlock()
+	if classID == 0 {
+		return s.lastSchoolChange
+	}
+	return s.lastClassChange[classID]
+}
+
+func timetableKeyAt(key string, change time.Time) string {
+	if change.IsZero() {
+		return key
+	}
+	return fmt.Sprintf("%s|%d", key, change.UnixNano())
+}
+
+func (p *Proxy) classResponseKey(school string, classID int64, start, end string) string {
+	return timetableKeyAt(classTimetableCacheKey(school, classID, start, end), p.stateFor(school).timetableChangedAt(classID))
 }
 
 // studentTimetableCacheKey mirrors classTimetableCacheKey for a personal
@@ -244,11 +278,14 @@ func studentTimetableCacheKey(school string, personID int64, start, end string) 
 // studentBodyFromDays builds the JSON-RPC envelope around the personal day
 // cache. Like classBodyFromDays it omits master data, which is substituted per
 // viewer on the way out.
-func (p *Proxy) studentBodyFromDays(school string, personID int64, start, end string) ([]byte, bool) {
+func (p *Proxy) studentBodyFromDays(school string, personID int64, start, end string, change time.Time) ([]byte, bool) {
 	if !p.hasRawMasterData(school) {
 		return nil, false
 	}
 	oldest := time.Now().Add(-p.opts.TTL)
+	if change.After(oldest) {
+		oldest = change
+	}
 	periods, ok := p.studentDays.lookup(school, personID, start, end, oldest)
 	if !ok {
 		return nil, false
@@ -279,20 +316,21 @@ func (p *Proxy) cachedStudentBody(school string, personID int64, start, end stri
 	if !p.hasRawMasterData(school) {
 		return nil, false
 	}
-	if b, ok := p.tt.Get(studentTimetableCacheKey(school, personID, start, end)); ok {
+	change := p.stateFor(school).timetableChangedAt(0)
+	if b, ok := p.tt.Get(timetableKeyAt(studentTimetableCacheKey(school, personID, start, end), change)); ok {
 		return b, true
 	}
-	return p.studentBodyFromDays(school, personID, start, end)
+	return p.studentBodyFromDays(school, personID, start, end, change)
 }
 
 // rememberStudentPeriods records a fetched personal window so a later request
 // for a covered range is answered locally. Only app-sized ranges are kept; a
 // long calendar export must not copy months of lessons into memory.
-func (p *Proxy) rememberStudentPeriods(school string, personID int64, start, end string, periods []map[string]any) {
+func (p *Proxy) rememberStudentPeriods(school string, personID int64, start, end string, periods []map[string]any, at time.Time) {
 	if _, ok := dayWindowSpan(start, end); !ok {
 		return
 	}
-	p.studentDays.putWindow(school, personID, start, end, periods, time.Now())
+	p.studentDays.putWindow(school, personID, start, end, periods, at)
 }
 
 // periodsFromBody decodes result.timetable.periods from a raw JSON-RPC
@@ -357,7 +395,7 @@ func (p *Proxy) cachedClassBody(school string, classID int64, start, end string)
 	if !p.hasRawMasterData(school) {
 		return nil, false
 	}
-	if b, ok := p.tt.Get(classTimetableCacheKey(school, classID, start, end)); ok {
+	if b, ok := p.tt.Get(p.classResponseKey(school, classID, start, end)); ok {
 		return b, true
 	}
 	return p.classBodyFromDays(school, classID, start, end)

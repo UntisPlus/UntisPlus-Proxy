@@ -293,6 +293,7 @@ func (p *Proxy) classPeriods(school string, classID int64, start, end string) ([
 	if periods, ok := p.cachedClassPeriods(school, classID, start, end); ok {
 		return periods, nil
 	}
+	started := time.Now()
 	chunks, err := chunkDates(start, end)
 	if err != nil {
 		return nil, err
@@ -313,12 +314,13 @@ func (p *Proxy) classPeriods(school string, classID int64, start, end string) ([
 			out = append(out, pd)
 		}
 	}
-	p.rememberClassPeriods(school, classID, start, end, out)
+	p.rememberClassPeriods(school, classID, start, end, out, started)
 	return out, nil
 }
 
 // classPeriodsFresh is classPeriods but forces fresh upstream data (no cache).
 func (p *Proxy) classPeriodsFresh(school string, classID int64, start, end string) ([]map[string]any, error) {
+	started := time.Now()
 	chunks, err := chunkDates(start, end)
 	if err != nil {
 		return nil, err
@@ -341,7 +343,7 @@ func (p *Proxy) classPeriodsFresh(school string, classID int64, start, end strin
 	}
 	// This is the poller's own fetch: the data is the freshest the proxy will
 	// see, so it is exactly what should answer the app's next request.
-	p.rememberClassPeriods(school, classID, start, end, out)
+	p.rememberClassPeriods(school, classID, start, end, out, started)
 	return out, nil
 }
 
@@ -641,7 +643,7 @@ func reconStale(since, target string, refreshDays int) bool {
 // Observed elements accumulate into dst, which the caller swaps into the serving
 // registry once every pooled class has been scanned, so the registry never
 // retains elements that are not currently reconstructible from pooled classes.
-func (p *Proxy) scanClass(school string, classID int64, since, yearEnd string, dst *elementDB) {
+func (p *Proxy) scanClass(school string, classID int64, since, yearEnd string, dst *elementDB) bool {
 	horizon := reconHorizon()
 	if since == "" || since > horizon {
 		since = horizon
@@ -651,13 +653,15 @@ func (p *Proxy) scanClass(school string, classID int64, since, yearEnd string, d
 		chunks, _ = chunkDates(since, yearEnd)
 	}
 	if len(chunks) == 0 {
-		return
+		return false
 	}
+	complete := true
 	for _, c := range chunks {
 		ps, err := p.fetchClassChunk(school, classID, c[0], c[1])
 		if err != nil {
 			log.Printf("[recon] class %d %s..%s: %v", classID, c[0], c[1], err)
-			continue
+			complete = false
+			break
 		}
 		for _, pd := range ps {
 			for _, el := range periodElementIDs(pd) {
@@ -678,8 +682,11 @@ func (p *Proxy) scanClass(school string, classID int64, since, yearEnd string, d
 			}
 		}
 	}
-	p.stateFor(school).recon.setScanHorizon(classID, horizon)
-	_ = p.store.SaveReconScanAt(school, classID, horizon)
+	if complete {
+		p.stateFor(school).recon.setScanHorizon(classID, horizon)
+		_ = p.store.SaveReconScanAt(school, classID, horizon)
+	}
+	return complete
 }
 
 // StartRecon kicks off background enumeration of known teachers/rooms/subjects
@@ -694,7 +701,22 @@ func (p *Proxy) scanClass(school string, classID int64, since, yearEnd string, d
 // because recon_elements records no per-class attribution, so a partial sweep
 // cannot tell which of the skipped classes still vouches for an element.
 func (p *Proxy) StartRecon(school, yearStart, yearEnd string) {
-	p.stateFor(school)
+	p.startSchoolRecon(school, yearStart, yearEnd, false)
+}
+
+func (p *Proxy) startSchoolRecon(school, yearStart, yearEnd string, force bool) bool {
+	st := p.stateFor(school)
+	if !st.reconRunning.CompareAndSwap(false, true) {
+		return false
+	}
+	force = force || p.opts.ForceRescan || p.rescanReq.Swap(false)
+	go p.runSchoolRecon(st, yearStart, yearEnd, force)
+	return true
+}
+
+func (p *Proxy) runSchoolRecon(st *schoolState, yearStart, yearEnd string, force bool) {
+	defer st.reconRunning.Store(false)
+	school := st.school
 	classes, err := p.store.Pool(school)
 	if err != nil {
 		log.Printf("[recon] no pool: %v", err)
@@ -703,7 +725,6 @@ func (p *Proxy) StartRecon(school, yearStart, yearEnd string) {
 	if len(classes) == 0 {
 		return
 	}
-	force := p.opts.ForceRescan || p.rescanReq.Swap(false)
 	target := reconHorizon()
 	refresh := p.reconRefreshDays()
 	stored, err := p.store.ReconScan(school)
@@ -720,7 +741,7 @@ func (p *Proxy) StartRecon(school, yearStart, yearEnd string) {
 		log.Printf("[recon] forced full rescan of %d classes", len(classes))
 	}
 	// Surface the stored horizons in the admin status while the sweep runs.
-	p.stateFor(school).recon.setScanUntil(stored)
+	st.recon.setScanUntil(stored)
 
 	type scanJob struct {
 		classID int64
@@ -744,40 +765,43 @@ func (p *Proxy) StartRecon(school, yearStart, yearEnd string) {
 			skipped, len(classes), target)
 		return
 	}
-	go func() {
-		// Rebuild the registry from what is reachable in the pooled classes on
-		// this boot. The persisted snapshot is only a warm start: replacing
-		// (not merging) after a full sweep drops elements that no longer appear
-		// in any pooled class, keeping the selectable set in sync with what
-		// reconstruction can actually serve.
-		fresh := newElementDB()
-		if skipped > 0 {
-			// Partial sweep: start from the persisted set so the classes we skip
-			// keep contributing their elements.
-			if elems, err := p.store.LoadReconElements(school); err == nil {
-				fresh.seedFrom(elems)
-			}
+	// Rebuild the registry from what is reachable in the pooled classes on
+	// this boot. The persisted snapshot is only a warm start: replacing
+	// (not merging) after a full sweep drops elements that no longer appear
+	// in any pooled class, keeping the selectable set in sync with what
+	// reconstruction can actually serve.
+	fresh := newElementDB()
+	if skipped > 0 {
+		// Partial sweep: start from the persisted set so the classes we skip
+		// keep contributing their elements.
+		if elems, err := p.store.LoadReconElements(school); err == nil {
+			fresh.seedFrom(elems)
 		}
-		// stagger to avoid a burst of simultaneous requests
-		for i, j := range jobs {
-			time.Sleep(time.Duration(i) * 400 * time.Millisecond)
-			p.scanClass(school, j.classID, j.since, yearEnd, fresh)
+	}
+	complete := skipped == 0
+	// Space class scans without increasing the delay for each later class.
+	for i, j := range jobs {
+		if i > 0 {
+			time.Sleep(400 * time.Millisecond)
 		}
-		e := p.stateFor(school).recon
-		if skipped == 0 {
-			// Full sweep: the result is complete, so replace and prune.
-			e.mu.Lock()
-			e.teachers = fresh.teachers
-			e.rooms = fresh.rooms
-			e.subjects = fresh.subjects
-			e.mu.Unlock()
-		} else {
-			e.mergeFrom(fresh)
+		if !p.scanClass(school, j.classID, j.since, yearEnd, fresh) {
+			complete = false
 		}
-		log.Printf("[recon] enumeration done: %d/%d classes re-scanned, %d teachers, %d rooms, %d subjects",
-			len(jobs), len(classes), e.counts()["TEACHER"], e.counts()["ROOM"], e.counts()["SUBJECT"])
-		p.PersistRecon(school)
-	}()
+	}
+	e := st.recon
+	if complete {
+		// Full sweep: the result is complete, so replace and prune.
+		e.mu.Lock()
+		e.teachers = fresh.teachers
+		e.rooms = fresh.rooms
+		e.subjects = fresh.subjects
+		e.mu.Unlock()
+	} else {
+		e.mergeFrom(fresh)
+	}
+	log.Printf("[recon] enumeration done: %d/%d classes re-scanned, %d teachers, %d rooms, %d subjects",
+		len(jobs), len(classes), e.counts()["TEACHER"], e.counts()["ROOM"], e.counts()["SUBJECT"])
+	p.PersistRecon(school)
 }
 
 // LoadRecon restores the persisted element set so reconstruction requests are

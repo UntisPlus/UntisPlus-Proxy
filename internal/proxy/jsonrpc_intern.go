@@ -1126,7 +1126,7 @@ func (p *Proxy) getTimetable2017(w http.ResponseWriter, r *http.Request, school 
 				p.writeClassTimetable(w, school, requesterName, id, b, pr, true, true, http.StatusOK)
 				return
 			}
-			key := classTimetableCacheKey(school, classID, pr.StartDate, pr.EndDate)
+			key := p.classResponseKey(school, classID, pr.StartDate, pr.EndDate)
 			b, status, err := p.fetchClassBody(key, key+"|"+requesterName, func() ([]byte, int, error) {
 				bb, st, _, e := p.untis.RawIntern(school, p.untis.SchoolCookie(school), "getTimetable2017", body)
 				return bb, st, e
@@ -1185,7 +1185,7 @@ func (p *Proxy) getTimetable2017(w http.ResponseWriter, r *http.Request, school 
 			return
 		}
 	}
-	key := classTimetableCacheKey(school, classID, pr.StartDate, pr.EndDate)
+	key := p.classResponseKey(school, classID, pr.StartDate, pr.EndDate)
 	// This fetch runs under the class owner's auth, not the requester's, so it
 	// is safe to share between concurrent viewers of the same class.
 	b, status, err := p.fetchClassBody(key, key, func() ([]byte, int, error) {
@@ -1269,7 +1269,7 @@ func (p *Proxy) serveRawFromBoostedSource(w http.ResponseWriter, r *http.Request
 		// The boosted source is shared by every boosted user, so the in-flight
 		// fetch is safe to share too. A miss fills the same cache the pool path
 		// and the poller use.
-		key := classTimetableCacheKey(school, pr.ID, pr.StartDate, pr.EndDate)
+		key := p.classResponseKey(school, pr.ID, pr.StartDate, pr.EndDate)
 		b, status, err = p.fetchClassBody(key, key, func() ([]byte, int, error) {
 			bb, st, _, e := p.untis.RawIntern(school, p.untis.SchoolCookie(school), "getTimetable2017", newBody)
 			return bb, st, e
@@ -1375,13 +1375,22 @@ func boostedStudentRequestBody(personID int64, start, end string) []byte {
 // raw master-data copy and the personal day cache, so the warmer and the first
 // app open share the same warm state.
 func (p *Proxy) fetchBoostedStudent(school string, owner *store.User, personID int64, start, end string) ([]byte, int, error) {
-	key := studentTimetableCacheKey(school, personID, start, end)
+	started := time.Now()
+	change := p.stateFor(school).timetableChangedAt(0)
+	if started.Before(change) {
+		started = change
+	}
+	key := timetableKeyAt(studentTimetableCacheKey(school, personID, start, end), change)
 	b, status, err := p.fetchClassBody(key, key, func() ([]byte, int, error) {
 		newBody, e := p.rewriteAuthForOwner(school, boostedStudentRequestBody(personID, start, end), owner)
 		if e != nil {
 			return nil, 0, e
 		}
 		bb, st, _, e := p.untis.RawIntern(school, p.untis.SchoolCookie(school), "getTimetable2017", newBody)
+		if e == nil && st == http.StatusOK && len(bb) > 0 && jsonrpcError(bb) == "" {
+			// Use the fetch start to keep a pre-change flight from warming the day cache.
+			p.rememberStudentPeriods(school, personID, start, end, periodsFromBody(bb), started)
+		}
 		return bb, st, e
 	})
 	if err != nil || status != http.StatusOK || len(b) == 0 || jsonrpcError(b) != "" {
@@ -1390,7 +1399,6 @@ func (p *Proxy) fetchBoostedStudent(school string, owner *store.User, personID i
 	if !p.hasRawMasterData(school) {
 		p.cacheRawMasterData(school, b)
 	}
-	p.rememberStudentPeriods(school, personID, start, end, periodsFromBody(b))
 	return b, status, nil
 }
 

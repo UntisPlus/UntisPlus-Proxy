@@ -438,6 +438,7 @@ func pollWindow(now time.Time) (string, string) {
 // checkClassErr is checkClass but also reports why a poll produced no usable
 // data, so the poll loop can surface a stale upstream in /healthz and /metrics.
 func (p *Proxy) checkClassErr(school string, classID int64) (bool, error) {
+	st := p.stateFor(school)
 	start, end := pollWindow(time.Now())
 	periods, err := p.classPeriodsFresh(school, classID, start, end)
 	if err != nil {
@@ -483,6 +484,10 @@ func (p *Proxy) checkClassErr(school string, classID int64) (bool, error) {
 	changed, err := p.store.ApplyClassSnapshotWindow(school, classID, next, newVer, dropBefore, start, end,
 		func(rows []store.PeriodRow, put func(string, int64, []byte) error) error {
 			queued = rows
+			// Publish the cache boundary before the delivery becomes visible to
+			// the outbox worker. A request opened from that alert misses old
+			// class and personal responses, including older in-flight fetches.
+			st.markTimetableChange(classID)
 			return p.enqueueChange(school, className, classID, newVer, rows, prevSnapshot, hooks, topics, targets, put)
 		})
 	if err != nil {
@@ -492,10 +497,10 @@ func (p *Proxy) checkClassErr(school string, classID int64) (bool, error) {
 	if changed == 0 {
 		return false, nil
 	}
-	// Any cached response window for this class is now stale. The day cache was
-	// just rewritten from this same fetch, so it stays; only the exact-body
-	// entries are dropped.
-	p.tt.DeletePrefix(fmt.Sprintf("2017|%s|%d|", school, classID))
+	select {
+	case p.outboxWake <- struct{}{}:
+	default:
+	}
 	sort.Slice(queued, func(i, j int) bool { return queued[i].PeriodID < queued[j].PeriodID })
 	msg := notifyMsg{
 		School:  school,
@@ -1021,11 +1026,19 @@ func (p *Proxy) StartPollLoop(school string, interval time.Duration, done <-chan
 }
 
 func (p *Proxy) pollOnce(school string) {
+	st := p.stateFor(school)
+	if st.pollRunning.CompareAndSwap(false, true) {
+		p.runSchoolPoll(st)
+	}
+}
+
+func (p *Proxy) runSchoolPoll(st *schoolState) {
+	defer st.pollRunning.Store(false)
+	school := st.school
 	classes, err := p.store.Pool(school)
 	if err != nil {
 		return
 	}
-	st := p.stateFor(school)
 	// The first pass after a restart is what warms the class day cache for the
 	// first app open, so doing it one class after another made that warm-up as
 	// slow as the whole pool. A small worker pool keeps the upstream load

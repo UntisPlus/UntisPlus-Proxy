@@ -355,6 +355,60 @@ func TestPollDiscoversClassChangeAndBumpsVersion(t *testing.T) {
 	}
 }
 
+func TestPollInvalidatesPersonalWindowsBeforeDelivery(t *testing.T) {
+	now := time.Now()
+	start, end := pollWindow(now)
+	today := now.Format("2006-01-02")
+	period := map[string]any{"id": 10, "startDateTime": today + " 08:00:00", "endDateTime": today + " 08:45:00"}
+	f := &fakeUpstream{}
+	f.setTimetable(t, []map[string]any{period})
+	p, st := newFakeProxyUpstream(t, f)
+	if err := st.UpsertUser(&store.User{Username: "test-owner", School: "testschool", Method: "key",
+		PersonType: 5, PersonID: 7, ClassID: 5000, Password: "replayable"}); err != nil {
+		t.Fatal(err)
+	}
+	p.cacheRawMasterData("testschool", []byte(`{"result":{"masterData":{"teachers":[]}}}`))
+	state := p.stateFor("testschool")
+	oldStart := time.Now()
+	oldClassKey := p.classResponseKey("testschool", 5000, start, end)
+	otherClassKey := p.classResponseKey("testschool", 5001, start, end)
+	oldPersonalKey := studentTimetableCacheKey("testschool", 7, start, end)
+	p.tt.Put(oldPersonalKey, []byte(`{"result":{"previous":true}}`))
+	p.rememberStudentPeriods("testschool", 7, start, end, []map[string]any{period}, oldStart)
+	if _, ok := p.cachedStudentBody("testschool", 7, start, end); !ok {
+		t.Fatal("personal cache was not warm before the poll")
+	}
+	changed, err := p.checkClassErr("testschool", 5000)
+	if err != nil || !changed {
+		t.Fatalf("poll did not detect a change: %v %v", changed, err)
+	}
+	select {
+	case <-p.outboxWake:
+	default:
+		t.Fatal("change did not wake the delivery worker")
+	}
+	// A slower request that started before the poll may finish afterward.
+	// Neither its exact response nor its overlapping personal days may satisfy
+	// a request opened after the notification.
+	p.tt.Put(oldClassKey, []byte(`{"result":{"previous":true}}`))
+	p.tt.Put(oldPersonalKey, []byte(`{"result":{"previous":true}}`))
+	p.rememberStudentPeriods("testschool", 7, start, end, []map[string]any{period}, oldStart)
+	if _, ok := p.cachedStudentBody("testschool", 7, start, end); ok {
+		t.Fatal("pre-alert personal data was still usable")
+	}
+	if p.classResponseKey("testschool", 5000, start, end) == oldClassKey ||
+		p.classResponseKey("testschool", 5001, start, end) != otherClassKey {
+		t.Fatal("class response cache was not invalidated for the changed class only")
+	}
+	fresh := time.Now()
+	p.rememberStudentPeriods("testschool", 7, start, end, nil, fresh)
+	p.rememberStudentPeriods("testschool", 7, start, end, []map[string]any{period}, oldStart)
+	body, ok := p.cachedStudentBody("testschool", 7, start, end)
+	if !ok || len(periodsFromBody(body)) != 0 || state.timetableChangedAt(0).IsZero() {
+		t.Fatal("an older inflight response replaced the new personal timetable")
+	}
+}
+
 // TestCancelledLessonNotifiesOnce is the end-to-end version of the store-level
 // regression: poll repeatedly with the lesson absent upstream and count the
 // ntfy posts that actually leave the process. Before the fix this grew by one
