@@ -209,6 +209,9 @@ func (f *fakeUpstream) Public() []forwardedReq {
 // setTimetable configures canned getTimetable2017 periods (list of maps).
 func (f *fakeUpstream) setTimetable(t *testing.T, periods []map[string]any) {
 	t.Helper()
+	if periods == nil {
+		periods = []map[string]any{}
+	}
 	b, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": "upstream",
 		"result": map[string]any{"timetable": map[string]any{"periods": periods}},

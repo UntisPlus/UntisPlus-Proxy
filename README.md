@@ -521,6 +521,11 @@ curl -X POST /admin/outage-ntfy -d '{"school":"myschool","topic":"untis-myschool
 
 ## API endpoints
 
+The [versioned OpenAPI contract](internal/proxy/static/openapi-v1.json) is
+served at `GET /api/openapi/v1.json`. It covers `GET /api/v1/timetable/changes`,
+including the [error codes](docs/APP-INTEGRATION.md#polling-diff-api) clients can
+use to distinguish a successful empty result from a failed refresh.
+
 **Status and health** (unauthenticated, for containers and monitoring)
 
 ```

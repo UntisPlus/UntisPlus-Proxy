@@ -147,6 +147,7 @@ type schoolState struct {
 	pollFails   int64
 	lastPoll    time.Time
 	lastPollOK  time.Time
+	classPolls  map[int64]classPollResult
 	pollRunning atomic.Bool
 
 	timetableMu      sync.RWMutex
@@ -326,10 +327,12 @@ func (p *Proxy) schoolAdmitted(school string) bool {
 // the explicit ?school= first, then at the school of the authenticated session,
 // so blocking a school cuts off both new logins and requests from an existing
 // session. Admin routes are exempt: an admin must still be able to unblock a
-// school from the dashboard.
+// school from the dashboard. The versioned feed checks admission in its own
+// handler so it can return its JSON error contract. The spec is public.
 func (p *Proxy) gateSchools(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/favicon.png" || r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/") {
+		if r.URL.Path == "/favicon.png" || r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/") ||
+			r.URL.Path == openAPIV1Path || r.URL.Path == timetableChangesV1Path {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -677,6 +680,8 @@ func (p *Proxy) Handler() http.Handler {
 	mux.HandleFunc("POST /api/calendar/{token}/rotate", p.handleCalendarRotate)
 	mux.HandleFunc("GET /week/{token}", p.handleWeekPage)
 	mux.HandleFunc("GET /api/timetable/changes", p.handleTimetableChanges)
+	mux.HandleFunc("GET "+timetableChangesV1Path, p.handleTimetableChangesV1)
+	mux.HandleFunc("GET "+openAPIV1Path, serveOpenAPIV1)
 	mux.HandleFunc("GET /api/timetable/stream", p.handleTimetableStream)
 	mux.HandleFunc("GET /api/notifications/options", p.handleNotificationOptions)
 	mux.HandleFunc("/api/webhooks", p.handleSubsWebhooks)
@@ -782,19 +787,27 @@ func (p *Proxy) writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, mes
 }
 
 func (p *Proxy) sessionUser(r *http.Request) *store.User {
-	ck, err := r.Cookie("JSESSIONID")
-	if err != nil || ck.Value == "" {
-		return nil
-	}
-	s := p.sessions.Get(ck.Value)
-	if s == nil {
-		return nil
-	}
-	u, err := p.store.GetUser(s.Username)
-	if err != nil || u == nil || (s.UserID != 0 && s.UserID != u.ID) || !p.store.UserAdmissionAllowed(p.userSchool(u, p.opts.School), u) {
+	u, err := p.sessionAccount(r)
+	if err != nil || u == nil || !p.store.UserAdmissionAllowed(p.userSchool(u, p.opts.School), u) {
 		return nil
 	}
 	return u
+}
+
+func (p *Proxy) sessionAccount(r *http.Request) (*store.User, error) {
+	ck, err := r.Cookie("JSESSIONID")
+	if err != nil || ck.Value == "" {
+		return nil, nil
+	}
+	s := p.sessions.Get(ck.Value)
+	if s == nil {
+		return nil, nil
+	}
+	u, err := p.store.GetUser(s.Username)
+	if err != nil || u == nil || (s.UserID != 0 && s.UserID != u.ID) {
+		return nil, err
+	}
+	return u, nil
 }
 
 func (p *Proxy) setSessionCookies(w http.ResponseWriter, r *http.Request, sid, school string) {

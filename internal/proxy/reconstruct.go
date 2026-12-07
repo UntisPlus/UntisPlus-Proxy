@@ -233,27 +233,15 @@ func (p *Proxy) fetchClassChunkImpl(school string, classID int64, start, end str
 	if err != nil {
 		return nil, err
 	}
-	if err := upstreamError(fmt.Sprintf("class %d timetable", classID), status, b); err != nil {
+	periods, err := decodeClassTimetable(status, b)
+	if err != nil {
 		return nil, err
-	}
-	var resp struct {
-		Result struct {
-			Timetable struct {
-				Periods []map[string]any `json:"periods"`
-			} `json:"timetable"`
-		} `json:"result"`
-	}
-	if err := json.Unmarshal(b, &resp); err != nil {
-		return nil, err
-	}
-	if resp.Result.Timetable.Periods == nil && jsonrpcError(b) != "" {
-		return nil, fmt.Errorf("class %d timetable: upstream jsonrpc error: %s", classID, jsonrpcError(b))
 	}
 	if writeCache {
-		raw, _ := json.Marshal(resp.Result.Timetable.Periods)
+		raw, _ := json.Marshal(periods)
 		p.tt.Put(key, raw)
 	}
-	return resp.Result.Timetable.Periods, nil
+	return periods, nil
 }
 
 func chunkDates(start, end string) ([][2]string, error) {

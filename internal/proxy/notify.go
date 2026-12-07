@@ -439,9 +439,15 @@ func pollWindow(now time.Time) (string, string) {
 // data, so the poll loop can surface a stale upstream in /healthz and /metrics.
 func (p *Proxy) checkClassErr(school string, classID int64) (bool, error) {
 	st := p.stateFor(school)
+	var failure timetablePollFailure
+	defer func() { st.recordClassPoll(classID, failure) }()
 	start, end := pollWindow(time.Now())
 	periods, err := p.classPeriodsFresh(school, classID, start, end)
 	if err != nil {
+		failure = pollUnavailable
+		if specific, ok := err.(timetablePollFailure); ok {
+			failure = specific
+		}
 		log.Printf("[notify] poll class %d: %v", classID, err)
 		return false, err
 	}
@@ -491,6 +497,7 @@ func (p *Proxy) checkClassErr(school string, classID int64) (bool, error) {
 			return p.enqueueChange(school, className, classID, newVer, rows, prevSnapshot, hooks, topics, targets, put)
 		})
 	if err != nil {
+		failure = pollStoreFailed
 		log.Printf("[notify] store class %d: %v", classID, err)
 		return false, err
 	}
@@ -1235,32 +1242,51 @@ func (p *Proxy) handleTimetableChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	query := changeVersions{since: &since}
+	if sinceEvents, err := strconv.ParseInt(r.URL.Query().Get("sinceEvents"), 10, 64); err == nil {
+		query.sinceEvents = &sinceEvents
+	}
+	p.writeTimetableChanges(w, school, classID, u.Username, query)
+}
+
+type changeVersions struct {
+	since, sinceEvents *int64
+}
+
+func (p *Proxy) writeTimetableChanges(w http.ResponseWriter, school string, classID int64, username string, query changeVersions) {
+	var since, sinceEvents int64
+	if query.since != nil {
+		since = *query.since
+	}
 	rows, cur, err := p.store.PendingChanges(school, classID, since)
 	if err != nil {
-		p.writeJSON(w, map[string]any{"error": "store error"})
+		writeAPIProblem(w, http.StatusInternalServerError, "internal_error", "Could not read timetable changes.")
 		return
 	}
 	// The student's own event counter travels beside the class one. An admin adding
 	// or editing one of this student's events bumps nothing class-wide — that is the
 	// point of keeping them out of the class outbox — so without this a polling
 	// client would never learn about them.
-	events, err := p.store.StudentEventVersion(school, u.Username)
+	events, err := p.store.StudentEventVersion(school, username)
 	if err != nil {
-		p.writeJSON(w, map[string]any{"error": "store error"})
+		writeAPIProblem(w, http.StatusInternalServerError, "internal_error", "Could not read timetable changes.")
 		return
 	}
-	sinceEvents, sinceEventsErr := strconv.ParseInt(r.URL.Query().Get("sinceEvents"), 10, 64)
 	// eventVersion takes part in the 304 decision only when the client opted in by
 	// sending sinceEvents. A client that never sends it has an unknown last-seen
 	// value, and defaulting it to 0 would make events != 0 forever, answering
 	// every poll with a full 200 body to an app that had been getting 304s.
 	lastSeenEvents := events
-	if sinceEventsErr == nil {
+	if query.sinceEvents != nil {
+		sinceEvents = *query.sinceEvents
 		lastSeenEvents = sinceEvents
 	}
-	if len(rows) == 0 && cur == since && lastSeenEvents == events {
+	if query.since != nil && len(rows) == 0 && cur == since && lastSeenEvents == events {
 		w.WriteHeader(http.StatusNotModified)
 		return
+	}
+	if rows == nil {
+		rows = []store.PeriodRow{}
 	}
 	digest := p.buildDigest(school, classID, nil, rows)
 	p.writeJSON(w, map[string]any{

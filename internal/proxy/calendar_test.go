@@ -564,6 +564,7 @@ func firstValue(body, key string) string {
 // for the subscription so clients can name the calendar sensibly.
 func TestCalendar_ICS_FileDownloadName(t *testing.T) {
 	f := &fakeUpstream{}
+	f.setTimetable(t, nil)
 	p, st := newFakeProxyUpstream(t, f)
 	if err := st.UpsertUser(&store.User{Username: "owen", Method: "key", PersonType: 5, PersonID: 100, ClassID: 5000, Password: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"}); err != nil {
 		t.Fatalf("seed owner: %v", err)

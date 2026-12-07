@@ -1,0 +1,120 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "UntisPlus Proxy API",
+    "version": "1.0.0",
+    "description": "Versioned JSON contract for the UntisPlus timetable change feed. Sign in through the proxy to obtain a JSESSIONID session cookie."
+  },
+  "paths": {
+    "/api/v1/timetable/changes": {
+      "get": {
+        "operationId": "getTimetableChanges",
+        "summary": "Read changes to a class timetable",
+        "description": "Requires access to the class and its change feed. The feed holds the latest snapshot and recent removals. When since is omitted, a current snapshot is returned even if it is empty.",
+        "security": [{"sessionCookie": []}],
+        "parameters": [
+          {"name": "school", "in": "query", "description": "School identifier. Defaults to the signed-in account's school, or the server default for anonymous sessions.", "schema": {"type": "string"}},
+          {"name": "classId", "in": "query", "description": "Class ID. Defaults to the account's class when available.", "schema": {"type": "integer", "format": "int64", "minimum": 1}},
+          {"name": "since", "in": "query", "description": "Last observed class version. Use zero for the full current snapshot.", "schema": {"type": "integer", "format": "int64", "minimum": 0}},
+          {"name": "sinceEvents", "in": "query", "description": "Last observed private Technik event version. Omit to ignore this counter for the 304 comparison.", "schema": {"type": "integer", "format": "int64", "minimum": 0}}
+        ],
+        "responses": {
+          "200": {
+            "description": "A successfully refreshed class snapshot or its changes. An empty changes array is a valid result.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TimetableChanges"}}}
+          },
+          "304": {"description": "The supplied version is current and there are no modified rows. The response has no body."},
+          "400": {"$ref": "#/components/responses/InvalidQuery"},
+          "401": {"$ref": "#/components/responses/AuthenticationRequired"},
+          "403": {"$ref": "#/components/responses/AccessDenied"},
+          "500": {"$ref": "#/components/responses/InternalError"},
+          "502": {"$ref": "#/components/responses/BadUpstreamResponse"},
+          "503": {"$ref": "#/components/responses/TimetableUnavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sessionCookie": {"type": "apiKey", "in": "cookie", "name": "JSESSIONID"}
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["code", "error"],
+        "properties": {
+          "code": {"type": "string", "description": "Machine-readable reason. Handle unknown codes using the HTTP status."},
+          "error": {"type": "string", "description": "Human-readable description."}
+        }
+      },
+      "PeriodChange": {
+        "type": "object",
+        "required": ["PeriodID", "Kind", "Start", "End", "Subject", "Room", "Teacher", "Description", "ModVer"],
+        "properties": {
+          "PeriodID": {"type": "integer", "format": "int64"},
+          "Kind": {"type": "string", "enum": ["ADDED", "CHANGED", "REMOVED", "UNCHANGED"]},
+          "Start": {"type": "string"},
+          "End": {"type": "string"},
+          "Subject": {"type": "string"},
+          "Room": {"type": "string"},
+          "Teacher": {"type": "string"},
+          "Description": {"type": "string"},
+          "ModVer": {"type": "integer", "format": "int64", "minimum": 0}
+        }
+      },
+      "ChangeDigest": {
+        "type": "object",
+        "required": ["title", "summary", "lines", "changed", "added", "removed"],
+        "properties": {
+          "title": {"type": "string"},
+          "summary": {"type": "string"},
+          "lines": {"type": "array", "items": {"type": "string"}},
+          "changed": {"type": "integer", "minimum": 0},
+          "added": {"type": "integer", "minimum": 0},
+          "removed": {"type": "integer", "minimum": 0}
+        }
+      },
+      "TimetableChanges": {
+        "type": "object",
+        "required": ["school", "classId", "since", "current", "eventVersion", "sinceEvents", "summary", "digest", "changes"],
+        "properties": {
+          "school": {"type": "string"},
+          "classId": {"type": "integer", "format": "int64", "minimum": 1},
+          "since": {"type": "integer", "format": "int64", "minimum": 0},
+          "current": {"type": "integer", "format": "int64", "minimum": 0},
+          "eventVersion": {"type": "integer", "format": "int64", "minimum": 0},
+          "sinceEvents": {"type": "integer", "format": "int64", "minimum": 0},
+          "summary": {"type": "string"},
+          "digest": {"$ref": "#/components/schemas/ChangeDigest"},
+          "changes": {"type": "array", "items": {"$ref": "#/components/schemas/PeriodChange"}}
+        }
+      }
+    },
+    "responses": {
+      "InvalidQuery": {
+        "description": "Invalid or repeated query parameter. Code `invalid_query`.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "AuthenticationRequired": {
+        "description": "Missing, expired, or invalid proxy session. Code `authentication_required`.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "AccessDenied": {
+        "description": "The requested school, feature, account, or class is restricted. Codes `school_not_allowed`, `feature_disabled`, `permission_denied`.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "InternalError": {
+        "description": "The proxy could not verify the session, read, or record the changes. Code `internal_error`.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "BadUpstreamResponse": {
+        "description": "WebUntis rejected the proxy's source credentials or request, denied the source account access, or returned an invalid payload. Codes `upstream_auth_failed`, `upstream_access_denied`, `upstream_rejected`, `invalid_upstream_response`.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "TimetableUnavailable": {
+        "description": "The latest upstream refresh failed, the first refresh is pending, or the last refresh is too old. Codes `upstream_unavailable`, `timetable_not_ready`, `timetable_stale`.",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      }
+    }
+  }
+}

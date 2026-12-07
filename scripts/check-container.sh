@@ -38,6 +38,8 @@ container=$("$runtime" run -d "$@" \
   -e UNTIS_ENV=dev -e UNTIS_POLL_INTERVAL=24h -e UNTIS_OUTAGE_VERIFY_PINGS=0 "$image")
 for attempt in 1 2 3 4 5; do
   if "$runtime" exec "$container" wget -qO- http://127.0.0.1:8509/healthz; then
+    "$runtime" exec "$container" wget -qO- http://127.0.0.1:8509/api/openapi/v1.json |
+      grep -F '"/api/v1/timetable/changes"'
     admin_response=$("$runtime" exec "$container" wget -SO /dev/null http://127.0.0.1:8509/admin/login 2>&1 || true)
     echo "$admin_response" | grep -F '403 Forbidden'
     if [ -n "$expected_version" ]; then

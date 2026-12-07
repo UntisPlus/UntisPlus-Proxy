@@ -89,13 +89,38 @@ cookie.
 
 ## Polling diff API
 
+New integrations can use `GET /api/v1/timetable/changes` with the same session
+cookie. The [OpenAPI contract](../internal/proxy/static/openapi-v1.json) is also
+served at `GET /api/openapi/v1.json`. The versioned feed accepts optional
+`school`, `classId`, `since`, and `sinceEvents` query parameters. Real sessions
+are scoped to their account's school. Omit `since` to get a snapshot. A successful
+empty snapshot returns `200` with `"changes": []`. With a supplied cursor, `304`
+means the feed has no newer data after a successful refresh.
+
+| HTTP status | Machine-readable `code` |
+|---|---|
+| `400` | `invalid_query` |
+| `401` | `authentication_required` for a missing or expired proxy session |
+| `403` | `permission_denied`, `feature_disabled`, or `school_not_allowed` |
+| `500` | `internal_error` |
+| `502` | `upstream_auth_failed`, `upstream_access_denied`, `upstream_rejected`, or `invalid_upstream_response` |
+| `503` | `upstream_unavailable`, `timetable_not_ready`, or `timetable_stale` |
+
+Error responses have an `error` message and a stable `code`. A first poll that
+has yet to complete, a failed refresh, or a snapshot older than ten minutes
+returns an error. Keep your last successful cursor and retry when polling
+recovers. An upstream rejection describes the proxy's timetable source account,
+so renewing the caller's proxy session only helps with `401`.
+
+The legacy class poll still uses its existing path and snapshot semantics.
+
 ```
 GET /api/timetable/changes?school=testschool&classId=5000&since=4
 ```
 
 - Requires a session whose class matches (or the `classId` param omitted → own
   class).
-- `since` is the last seen class version (`0` = full history).
+- `since` is the last seen class version (`0` = full current snapshot).
 - `sinceEvents` is the last seen count of the session user's **own** custom
   events. Omit it to be sent the current value.
 - Returns `{school, classId, since, current, eventVersion, sinceEvents, changes}`.
