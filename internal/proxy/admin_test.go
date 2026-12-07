@@ -34,7 +34,7 @@ func TestPublicFavicon(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if size := image.Bounds().Size(); size.X != 48 || size.Y != 48 {
+		if size := image.Bounds().Size(); size.X != 192 || size.Y != 192 {
 			t.Fatalf("unexpected icon dimensions: %v", size)
 		}
 	}
