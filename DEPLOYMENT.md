@@ -65,6 +65,41 @@ Override the database path with `UNTIS_DB=/some/other.db ./scripts/run.sh`.
 The server needs a populated database (users + secrets) — see
 [Provisioning new students](README.md#provisioning-new-students).
 
+### Restrict dashboard access by IP
+
+Use the running container's database to set the allowlist. Changes to the
+stored policy apply to new requests immediately, including requests from
+already signed-in admins.
+
+```sh
+docker compose exec untis-proxy untisctl admin-ips set 192.0.2.10 198.51.100.0/24 203.0.113.10-203.0.113.19
+docker compose exec untis-proxy untisctl admin-ips show
+docker compose exec untis-proxy untisctl admin-ips set all
+```
+
+Individual IPv4 and IPv6 addresses, CIDR blocks, and inclusive address
+ranges are supported. `all` allows every address through the network check.
+Dashboard sign-in and administrator permissions still apply. The allowlist
+protects `/admin`, its login and API routes, and the `/api/admin/` endpoints.
+It does not restrict regular app routes.
+
+To manage the policy in Docker, set `UNTIS_ADMIN_ALLOWED_IPS` in your
+Compose environment and recreate the container. A nonempty environment
+value overrides the database. Leave it empty to use `untisctl`. A native
+process can also use `-admin-allowed-ips`, which takes precedence over the
+environment.
+
+```dotenv
+UNTIS_ADMIN_ALLOWED_IPS=192.0.2.10,198.51.100.0/24,2001:db8:20::/64
+UNTIS_TRUSTED_PROXIES=10.10.0.5
+```
+
+Behind a reverse proxy, list only proxy addresses that overwrite
+`X-Forwarded-For` or append the real connecting address to its right.
+A trusted connection without a valid client address in that chain is
+refused under a restricted policy. Keep shell access to edit the setting
+if you need to recover from an incorrect IP selection.
+
 ---
 
 ## The database path trap

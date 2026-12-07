@@ -30,6 +30,8 @@ services:
     environment:
       UNTIS_ADDR: ":8509"
       UNTIS_ADMIN: "${UNTIS_ADMIN:-}"
+      UNTIS_ADMIN_ALLOWED_IPS: "${UNTIS_ADMIN_ALLOWED_IPS:-}"
+      UNTIS_TRUSTED_PROXIES: "${UNTIS_TRUSTED_PROXIES:-}"
       UNTIS_ALLOW_PRIVATE_TARGETS: "${UNTIS_ALLOW_PRIVATE_TARGETS:-false}"
       UNTIS_SCHOOL: "${UNTIS_SCHOOL:?set UNTIS_SCHOOL in .env — it is the key all data is stored under}"
       UNTIS_ENV: "${UNTIS_ENV:-prod}"

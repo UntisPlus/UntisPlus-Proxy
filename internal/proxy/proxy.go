@@ -57,6 +57,8 @@ type Options struct {
 	// For / X-Real-IP) so rate limiting and logging see the actual client behind
 	// a reverse proxy. When empty, forwarded headers are ignored.
 	TrustedProxies string
+	// AdminIPAllowlist overrides the database policy when set at startup.
+	AdminIPAllowlist *access.IPAllowlist
 }
 
 type Proxy struct {
@@ -686,12 +688,12 @@ func (p *Proxy) Handler() http.Handler {
 	// Absence notes are the same contract: session-scoped, viewer from the
 	// session only, GET to read and POST to write.
 	mux.HandleFunc("/api/absence/notes", p.handleAbsenceNotes)
-	mux.HandleFunc("/api/admin/events", p.handleStudentEvents)
-	mux.HandleFunc("POST /api/admin/events/import", p.handleStudentEventImport)
-	mux.HandleFunc("GET /api/admin/events/absences", p.handleEventAbsences)
-	mux.HandleFunc("PATCH /api/admin/events/absences", p.handleEventAbsenceEdit)
-	mux.HandleFunc("GET /api/admin/events/absences/log", p.handleEventAbsenceLog)
-	mux.HandleFunc("/api/admin/events/{id}", p.handleStudentEvents)
+	mux.HandleFunc("/api/admin/events", p.restrictAdmin(p.handleStudentEvents))
+	mux.HandleFunc("POST /api/admin/events/import", p.restrictAdmin(p.handleStudentEventImport))
+	mux.HandleFunc("GET /api/admin/events/absences", p.restrictAdmin(p.handleEventAbsences))
+	mux.HandleFunc("PATCH /api/admin/events/absences", p.restrictAdmin(p.handleEventAbsenceEdit))
+	mux.HandleFunc("GET /api/admin/events/absences/log", p.restrictAdmin(p.handleEventAbsenceLog))
+	mux.HandleFunc("/api/admin/events/{id}", p.restrictAdmin(p.handleStudentEvents))
 	mux.HandleFunc("/api/technik/events", p.handleStudentEvents)
 	mux.HandleFunc("/api/technik/events/{id}", p.handleStudentEvents)
 	mux.HandleFunc("POST /api/technik/import", p.handleStudentEventImport)
@@ -700,10 +702,10 @@ func (p *Proxy) Handler() http.Handler {
 	mux.HandleFunc("GET /api/technik/attendance/log", p.handleEventAbsenceLog)
 	mux.HandleFunc("POST /api/analytics/teacher-cancellations", p.handleCancellationAnalytics)
 	mux.HandleFunc("GET /api/analytics/options", p.handleAnalyticsOptions)
-	mux.HandleFunc("/admin", p.handleAdminDashboard)
-	mux.HandleFunc("/admin/login", p.handleAdminLogin)
-	mux.HandleFunc("POST /admin/logout", p.handleAdminLogout)
-	mux.HandleFunc("/admin/", p.handleAdmin)
+	mux.HandleFunc("/admin", p.restrictAdmin(p.handleAdminDashboard))
+	mux.HandleFunc("/admin/login", p.restrictAdmin(p.handleAdminLogin))
+	mux.HandleFunc("POST /admin/logout", p.restrictAdmin(p.handleAdminLogout))
+	mux.HandleFunc("/admin/", p.restrictAdmin(p.handleAdmin))
 	gated := p.gateSchools(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()

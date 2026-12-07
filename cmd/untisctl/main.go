@@ -68,6 +68,8 @@ Usage:
 
 Commands:
   admission-reset                    clear login restrictions for -school (empty = global)
+  admin-ips show                     display the admin IP allowlist
+  admin-ips set IP_OR_RANGE...        replace the allowlist (accepts all)
   perms list [--user U]              show global switches and per-user overrides
   perms grant|revoke [--user U|--global] TYPE
                                      grant/revoke recon|boosted|editor|techniker (per-user only)
@@ -160,6 +162,8 @@ Run 'untisctl <command> -h' for per-command flags.
 	defer st.Close()
 
 	switch flag.Arg(0) {
+	case "admin-ips":
+		cmdAdminIPs(st, flag.Args()[1:])
 	case "admission-reset":
 		if err := st.SetAdmissionPolicy(*school, store.AdmissionPolicy{}); err != nil {
 			fatal("reset admission: %v", err)

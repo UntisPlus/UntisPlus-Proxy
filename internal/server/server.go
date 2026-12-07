@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"untis-proxy/internal/access"
 	"untis-proxy/internal/proxy"
 	"untis-proxy/internal/session"
 	"untis-proxy/internal/store"
@@ -63,6 +64,7 @@ func Run(buildVersion string) {
 	technikFull := flag.Bool("technik-full-history", false, "make the Technik aggregate return the entire event history instead of the requested range")
 	outageVerifyPings := flag.Int("outage-verify-pings", 5, "extra upstream probe attempts when an outage is first detected, to confirm it is not transient packet loss (0 disables)")
 	trustedProxies := flag.String("trusted-proxies", "", "comma/space-separated reverse-proxy IPs/CIDRs trusted to supply real client IP (X-Forwarded-For/X-Real-IP)")
+	adminIPs := flag.String("admin-allowed-ips", "", "admin IP addresses, CIDRs or ranges, or all; empty uses the database setting")
 
 	// Every flag is also settable as UNTIS_<FLAG>, so a compose file or a
 	// container runtime can configure the proxy without rewriting its command
@@ -72,6 +74,14 @@ func Run(buildVersion string) {
 	applyEnvDefaults()
 
 	flag.Parse()
+	var adminIPAllowlist *access.IPAllowlist
+	if strings.TrimSpace(*adminIPs) != "" {
+		policy, err := access.ParseIPAllowlist(*adminIPs)
+		if err != nil {
+			log.Fatalf("invalid -admin-allowed-ips (UNTIS_ADMIN_ALLOWED_IPS): %v", err)
+		}
+		adminIPAllowlist = &policy
+	}
 
 	if *env != "" {
 		os.Setenv("UNTIS_ENV", *env)
@@ -160,6 +170,7 @@ func Run(buildVersion string) {
 		TechnikFullHistory: *technikFull,
 		OutageVerifyPings:  outagePings,
 		TrustedProxies:     *trustedProxies,
+		AdminIPAllowlist:   adminIPAllowlist,
 	})
 	p.LoadRecon(*school)
 	p.StartRecon(*school, ys, ye)
