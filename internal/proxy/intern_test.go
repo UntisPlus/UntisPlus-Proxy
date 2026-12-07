@@ -13,10 +13,18 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"untis-proxy/internal/store"
 	"untis-proxy/internal/untis"
 )
+
+// Freeze the generating and asserting clocks on the same TOTP window.
+func freezeUpstreamTOTP(t *testing.T) {
+	t.Helper()
+	fixed := time.Unix(1790000000, 0).UTC()
+	t.Cleanup(untis.SetTOTPClock(func() time.Time { return fixed }))
+}
 
 func internBody(method string, params ...map[string]any) string {
 	ps := make([]any, 0, len(params))
@@ -161,6 +169,7 @@ func TestIntern_ForeignClassNotPooledIs8509(t *testing.T) {
 // class they do not attend must be answered via the class owner — the auth
 // block is rewritten to the owner's replayable account before forwarding.
 func TestIntern_PooledClassRewrittenToOwner(t *testing.T) {
+	freezeUpstreamTOTP(t)
 	f := &fakeUpstream{}
 	p, st := newFakeProxyUpstream(t, f)
 	secret := "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
@@ -289,6 +298,7 @@ func TestIntern_InfoCenterNoSessionNoAuthIs8520(t *testing.T) {
 // a teacher identity, so an editor's request has to be replayed as the boosted
 // teacher. Without it the app gets an empty student list and a blank screen.
 func TestIntern_ClassScopedReadRunsAsTeacher(t *testing.T) {
+	freezeUpstreamTOTP(t)
 	f := &fakeUpstream{}
 	p, st := newFakeProxyUpstream(t, f)
 	secret := "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"

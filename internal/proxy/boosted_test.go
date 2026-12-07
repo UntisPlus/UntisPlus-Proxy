@@ -26,6 +26,7 @@ func seedTeacherSource(t *testing.T, st *store.Store, username string, personID 
 }
 
 func TestBoostedInternServedFromTeacherSource(t *testing.T) {
+	freezeUpstreamTOTP(t)
 	f := &fakeUpstream{}
 	p, st := newFakeProxyUpstream(t, f)
 	seedTeacherSource(t, st, "mrTeacher", 5009)
