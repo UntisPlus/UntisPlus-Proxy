@@ -12,7 +12,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A reusable workflow sees its caller's name here. Keep direct CI and the
+  # release gate from cancelling each other on the same commit.
+  group: ci-checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
