@@ -17,6 +17,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"time"
 
@@ -131,6 +132,12 @@ func (p *Proxy) drainOutboxDue(now time.Time) {
 			continue
 		}
 		if err := p.sendOutboxRow(row); err != nil {
+			if errors.Is(err, errNoPersonalChange) {
+				if err := p.store.DiscardClaimedOutbox(row.ID); err != nil {
+					log.Printf("[outbox] discard %d: %v", row.ID, err)
+				}
+				continue
+			}
 			attempts := row.Attempts + 1
 			if ferr := p.store.FailOutbox(row.ID, attempts, err.Error(),
 				time.Now().Add(outboxBackoff(attempts)), outboxMaxAttempts); ferr != nil {
@@ -166,6 +173,13 @@ func (p *Proxy) sendOutboxRow(row store.OutboxRow) error {
 		if !h.Enabled || !p.webhookDeliveryAuthorized(row.School, h) {
 			return nil
 		}
+		if et, eid := h.Target(); et == "STUDENT" {
+			body, err := p.studentOutboxPayload(row, eid)
+			if err != nil {
+				return err
+			}
+			row.Payload = body
+		}
 		return p.postWebhookOnce(h, row.Payload, outboxSummary(row.Payload))
 
 	case "ntfy":
@@ -176,6 +190,13 @@ func (p *Proxy) sendOutboxRow(row store.OutboxRow) error {
 		}
 		if !t.Enabled || !p.ntfyDeliveryAuthorized(row.School, t) {
 			return nil
+		}
+		if et, eid := t.Target(); et == "STUDENT" {
+			body, err := p.studentOutboxPayload(row, eid)
+			if err != nil {
+				return err
+			}
+			row.Payload = body
 		}
 		var payload struct {
 			Digest changeDigest `json:"digest"`

@@ -72,6 +72,7 @@ type Proxy struct {
 	tt               *ttCache
 	classDays        *classDayCache
 	studentDays      *classDayCache
+	ownStudentDays   *classDayCache // fetched with the student's own upstream credentials
 	outboxWake       chan struct{}
 
 	// flights collapses concurrent cold class fetches. Only the leader talks to
@@ -197,18 +198,19 @@ func New(st *store.Store, uc *untis.Client, sm *session.Manager, opts Options) *
 	p := &Proxy{
 		releaseChecker:   newReleaseChecker(),
 		analyticsLimiter: newAttemptLimiter(6, time.Minute), analyticsSlots: make(chan struct{}, 2),
-		store:       st,
-		untis:       uc,
-		sessions:    sm,
-		opts:        opts,
-		tt:          newTTCache(opts.TTL),
-		classDays:   newClassDayCache(),
-		studentDays: newClassDayCache(),
-		outboxWake:  make(chan struct{}, 1),
-		mdView:      map[string][]byte{},
-		hub:         newNotifyHub(),
-		schools:     map[string]*schoolState{},
-		absenceDiag: &absenceDiagnostics{},
+		store:          st,
+		untis:          uc,
+		sessions:       sm,
+		opts:           opts,
+		tt:             newTTCache(opts.TTL),
+		classDays:      newClassDayCache(),
+		studentDays:    newClassDayCache(),
+		ownStudentDays: newClassDayCache(),
+		outboxWake:     make(chan struct{}, 1),
+		mdView:         map[string][]byte{},
+		hub:            newNotifyHub(),
+		schools:        map[string]*schoolState{},
+		absenceDiag:    &absenceDiagnostics{},
 
 		loginAccountLimit: newAttemptLimiter(loginMax, loginWindow),
 		loginIPLimit:      newAttemptLimiter(loginMax*3, loginWindow),

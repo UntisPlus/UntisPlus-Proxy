@@ -308,6 +308,129 @@ func TestDeliverChangeFansOutOnlyToMatchingTargets(t *testing.T) {
 	expectNoRecv(t, offCh, "disabled teacher webhook")
 }
 
+func TestPersonalDeliveriesExcludeOtherElectiveGroups(t *testing.T) {
+	const school, date = "testschool", "2026-12-08"
+	f := &fakeUpstream{}
+	math := reconPeriod(10, date, "12:30", "13:15", 1, 2, 3)
+	delete(math, "elements")
+	math["text"] = map[string]any{"subject": "Mathe"}
+	f.setTimetable(t, []map[string]any{math})
+	p, st := newFakeProxyUpstream(t, f)
+	seedClassOwner(t, st, "student", 7, 5000)
+	changes := []store.PeriodRow{
+		{PeriodID: 10, Kind: "CHANGED", Start: date + "T12:30Z", Subject: "Mathe"},
+		{PeriodID: 11, Kind: "CHANGED", Start: date + "T14:10Z", Subject: "Wahlpflichtunterricht"},
+	}
+	mixed := make(chan received, 4)
+	server := receiver(t, mixed)
+	for _, topic := range []*store.NtfyTopic{
+		{School: school, ElementType: "STUDENT", ElementID: 7, Topic: "personal", BaseURL: server.URL, Enabled: true},
+		{School: school, ElementType: "CLASS", ElementID: 5000, Topic: "class", BaseURL: server.URL, Enabled: true},
+	} {
+		if _, err := st.AddNtfyTopic(topic); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.AddWebhook(&store.Webhook{School: school, ElementType: "STUDENT", ElementID: 7,
+		URL: server.URL + "/personal-hook", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.deliverChange(school, 5000, 1, changes, nil); err != nil {
+		t.Fatal(err)
+	}
+	p.drainOutbox()
+	var gotClass, gotPersonal, gotWebhook bool
+	for i := 0; i < 3; i++ {
+		got := awaitRecv(t, mixed)
+		if got.Path == "/personal-hook" {
+			gotWebhook = true
+			var payload struct{ Changes []store.PeriodRow }
+			if err := json.Unmarshal(got.Body, &payload); err != nil || len(payload.Changes) != 1 || payload.Changes[0].PeriodID != 10 {
+				t.Fatalf("unexpected personal webhook payload: %s (%v)", got.Body, err)
+			}
+			continue
+		}
+		var push struct{ Topic, Message string }
+		if err := json.Unmarshal(got.Body, &push); err != nil {
+			t.Fatal(err)
+		}
+		switch push.Topic {
+		case "personal":
+			gotPersonal = strings.Contains(push.Message, "Mathe") && !strings.Contains(push.Message, "Wahlpflichtunterricht")
+			if !gotPersonal {
+				t.Errorf("unexpected personal push: %s", push.Message)
+			}
+		case "class":
+			gotClass = strings.Contains(push.Message, "Wahlpflichtunterricht")
+		}
+	}
+	if !gotClass || !gotPersonal || !gotWebhook {
+		t.Fatalf("delivery scopes: class=%v personal=%v webhook=%v", gotClass, gotPersonal, gotWebhook)
+	}
+	for _, req := range f.Forwards() {
+		if req.Method != "getTimetable2017" {
+			continue
+		}
+		var call struct {
+			Params []struct {
+				TimetableTimestamps *[]int `json:"timetableTimestamps"`
+				Auth                struct{ OTP *int }
+			}
+		}
+		if err := json.Unmarshal(req.Body, &call); err != nil || len(call.Params) != 1 || call.Params[0].TimetableTimestamps == nil || len(*call.Params[0].TimetableTimestamps) != 0 || call.Params[0].Auth.OTP == nil {
+			t.Fatal("personal request must use a numeric OTP and an empty timestamp array")
+		}
+	}
+	if err := p.deliverChange(school, 5000, 2, changes[1:], nil); err != nil {
+		t.Fatal(err)
+	}
+	p.drainOutbox()
+	if got := awaitRecv(t, mixed); !strings.Contains(string(got.Body), `"topic":"class"`) {
+		t.Fatalf("only the class topic should receive the other elective: %s", got.Body)
+	}
+	select {
+	case got := <-mixed:
+		t.Fatalf("unexpected additional delivery: %s", got.Body)
+	default:
+	}
+	sent, err := st.RecentSentOutbox(10)
+	if err != nil || len(sent) != 4 {
+		t.Fatalf("history should report only the four actual deliveries: %d, %v", len(sent), err)
+	}
+	for _, r := range sent {
+		if strings.Contains(string(r.Payload), `"elementType":"STUDENT"`) && strings.Contains(string(r.Payload), "Wahlpflichtunterricht") {
+			t.Fatal("personal delivery history retained other groups' lessons")
+		}
+	}
+}
+
+func TestPersonalChangesSkipUnverifiedRemovalAndRetryUpstreamError(t *testing.T) {
+	const school, date = "testschool", "2026-12-08"
+	f := &fakeUpstream{}
+	p, st := newFakeProxyUpstream(t, f)
+	seedClassOwner(t, st, "student", 7, 5000)
+	student, err := st.StudentByPersonID(school, 7)
+	if err != nil || student == nil {
+		t.Fatalf("student: %v, %v", student != nil, err)
+	}
+	removed := []store.PeriodRow{
+		{PeriodID: 10, Kind: "REMOVED", Start: date + "T12:30Z"},
+		{PeriodID: 11, Kind: "REMOVED", Start: date + "T14:10Z"},
+	}
+	period := reconPeriod(10, date, "12:30", "13:15", 1, 2, 3)
+	p.ownStudentDays.putWindow(school, 7, date, date, []map[string]any{period}, time.Now())
+	p.stateFor(school).markTimetableChange(5000)
+	f.setTimetableBody(`{"error":{"code":-8998}}`)
+	if _, err := p.personalChangeRows(school, student, removed); err == nil {
+		t.Fatal("an upstream error cannot establish that the lesson was removed")
+	}
+	f.setTimetable(t, []map[string]any{})
+	rows, err := p.personalChangeRows(school, student, removed)
+	if err != nil || len(rows) != 1 || rows[0].PeriodID != 10 || rows[0].Kind != "REMOVED" {
+		t.Fatalf("removed personal lesson = %v, %v", rows, err)
+	}
+}
+
 func TestPollDiscoversClassChangeAndBumpsVersion(t *testing.T) {
 	f := &fakeUpstream{}
 	f.setTimetable(t, []map[string]any{{

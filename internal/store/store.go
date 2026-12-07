@@ -2546,6 +2546,14 @@ func (s *Store) UserByPersonID(personID int64) (*User, error) {
 		FROM users WHERE person_id=? ORDER BY last_seen DESC, id DESC LIMIT 1`, personID))
 }
 
+// StudentByPersonID resolves a personal timetable within its school. Upstream
+// person IDs can overlap across schools.
+func (s *Store) StudentByPersonID(school string, personID int64) (*User, error) {
+	return s.scanUser(s.db.QueryRow(`SELECT `+userCols+`
+		FROM users WHERE person_id=? AND person_type=5 AND (school=? OR school='')
+		ORDER BY (school=?) DESC, last_seen DESC, id DESC LIMIT 1`, personID, school, school))
+}
+
 // ClassForPerson returns the class a student person belongs to, so change
 // events for that class can be fanned out to student-targeted topics.
 func (s *Store) ClassForPerson(school string, personID int64) (int64, error) {
@@ -3722,6 +3730,20 @@ func (s *Store) ClaimOutbox(id int64) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// SetClaimedOutboxPayload keeps the personal payload after timetable checks,
+// so retries and delivery history retain the exact verified alert.
+func (s *Store) SetClaimedOutboxPayload(id int64, payload []byte) error {
+	_, err := s.db.Exec(`UPDATE notification_outbox SET payload=? WHERE id=? AND state='sending'`, string(payload), id)
+	return err
+}
+
+// DiscardClaimedOutbox removes candidates that did not match a student's own
+// timetable without reporting a successful delivery in the outbox history.
+func (s *Store) DiscardClaimedOutbox(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM notification_outbox WHERE id=? AND state='sending'`, id)
+	return err
 }
 
 // FinishOutbox records a successful delivery. The row is kept in the 'sent'

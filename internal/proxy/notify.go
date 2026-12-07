@@ -681,7 +681,7 @@ func (p *Proxy) enqueueChange(school, className string, classID, version int64, 
 			return err
 		}
 	}
-	seenNtfy := make(map[string]struct{}, len(topics))
+	selected := make(map[string]*store.NtfyTopic, len(topics))
 	for _, t := range topics {
 		if !t.Enabled {
 			continue
@@ -698,10 +698,22 @@ func (p *Proxy) enqueueChange(school, className string, classID, version int64, 
 		// destination, so publishing twice would show the reader the same change
 		// twice. Deduplicate on what ntfy actually receives, not on the row id.
 		key := ntfyDestinationKey(t)
-		if _, dup := seenNtfy[key]; dup {
+		if prior := selected[key]; prior != nil {
+			// An explicit broader subscription to the same destination still
+			// receives the class change, even if an earlier personal row would
+			// filter out every period.
+			priorType, _ := prior.Target()
+			if priorType == "STUDENT" && et != "STUDENT" {
+				selected[key] = t
+			}
 			continue
 		}
-		seenNtfy[key] = struct{}{}
+		selected[key] = t
+	}
+	for _, t := range topics {
+		if selected[ntfyDestinationKey(t)] != t {
+			continue
+		}
 		if err := put("ntfy", t.ID, body); err != nil {
 			return err
 		}
@@ -1353,8 +1365,9 @@ func (p *Proxy) handleTimetableStream(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		// Backward compatibility: an old app connects with just ?school= and
-		// expects its own timetable. Personal is the same class channel plus the
-		// private student-event signal; a session-only account with no person id
+		// expects its own timetable. Personal uses the class as a change signal
+		// and checks the student's own timetable before sending the details.
+		// A session-only account with no person id
 		// still gets its class stream rather than a 403.
 		switch {
 		case u != nil && u.Username != "#anonymous#" && u.PersonID > 0 && p.canWatchChangesTarget(u, school, "STUDENT", u.PersonID, true):
@@ -1388,6 +1401,9 @@ func (p *Proxy) handleTimetableStream(w http.ResponseWriter, r *http.Request) {
 		changes, unsub = p.hub.subscribe(school, classID)
 		defer unsub()
 		rows, cur, _ := p.store.PendingChanges(school, classID, 0)
+		if et == "STUDENT" {
+			rows, _ = p.personalChangeRows(school, u, rows)
+		}
 		snapshot["classId"] = classID
 		snapshot["current"] = cur
 		snapshot["changes"] = rows
@@ -1436,6 +1452,9 @@ func (p *Proxy) handleTimetableStream(w http.ResponseWriter, r *http.Request) {
 			}
 			flusher.Flush()
 		case msg := <-changes:
+			if et == "STUDENT" {
+				msg.Changes, _ = p.personalChangeRows(school, u, msg.Changes)
+			}
 			data, err := json.Marshal(map[string]any{
 				"event": "change", "school": msg.School,
 				"classId": msg.ClassID, "elementType": et, "elementId": eid,

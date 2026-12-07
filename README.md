@@ -375,9 +375,9 @@ observed window is still reported normally, so real upstream edits are never
 hidden.
 
 Both endpoints require a session. With no target parameter the stream keeps the
-legacy app contract: the caller's own timetable (their class changes plus the
-private student-events counter), falling back to their class for a session-only
-account. An explicit target narrows it:
+legacy app contract: the caller's own timetable (class changes checked against
+their personal timetable, plus the private student-events counter), falling
+back to their class for a session-only account. An explicit target narrows it:
 
 | Query parameter | Stream target |
 |---|---|
@@ -451,6 +451,8 @@ subscription.
 Change events are fanned out to ntfy topics using the same per-element targeting
 as webhooks; each notification names its element in the title
 (`Timetable change — student Test Student`).
+Student-targeted notifications include verified personal lessons. For example,
+changes to an elective group outside the student's timetable are skipped.
 
 **The JSON envelope is posted to the ntfy server *root*, not to `/<topic>`.**
 This is an ntfy requirement, and getting it wrong fails silently: ntfy accepts a

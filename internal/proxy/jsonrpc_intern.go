@@ -1819,8 +1819,23 @@ func (p *Proxy) rewriteAuthForOwner(school string, body []byte, owner *store.Use
 	if !ok {
 		return nil, fmt.Errorf("bad param")
 	}
+	otp, err := p.timetableOwnerOTP(school, owner)
+	if err != nil {
+		return nil, err
+	}
+	p0["auth"] = map[string]any{
+		"user":       owner.Username,
+		"otp":        otp,
+		"clientTime": time.Now().UnixMilli(),
+	}
+	return json.Marshal(req)
+}
 
-	var otp, secret string
+func (p *Proxy) timetableOwnerOTP(school string, owner *store.User) (string, error) {
+	if owner == nil || p.userSchool(owner, p.opts.School) != school {
+		return "", store.ErrAccountSchool
+	}
+	var secret string
 	switch owner.Method {
 	case "key":
 		secret = owner.Password
@@ -1834,27 +1849,21 @@ func (p *Proxy) rewriteAuthForOwner(school string, body []byte, owner *store.Use
 		})
 		b, _, _, err := p.untis.RawIntern(school, "", "getAppSharedSecret", secBody)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		var resp struct {
 			Result string `json:"result"`
 		}
 		if err := json.Unmarshal(b, &resp); err != nil || resp.Result == "" {
-			return nil, fmt.Errorf("no shared secret for %s", owner.Username)
+			return "", fmt.Errorf("no shared secret for %s", owner.Username)
 		}
 		secret = resp.Result
 	}
-	otp = untis.TOTP(secret)
+	otp := untis.TOTP(secret)
 	if otp == "" {
-		return nil, fmt.Errorf("no valid replay key")
+		return "", fmt.Errorf("no valid replay key")
 	}
-
-	p0["auth"] = map[string]any{
-		"user":       owner.Username,
-		"otp":        otp,
-		"clientTime": time.Now().UnixMilli(),
-	}
-	return json.Marshal(req)
+	return otp, nil
 }
 
 // redactBody returns a body safe to write to the log. The proxy's intern

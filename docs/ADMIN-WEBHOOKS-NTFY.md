@@ -174,6 +174,12 @@ The target keys are the calendar mint's (`classId` / `personal` / `personId` /
 `teacherId` / `roomId` / `subjectId`); at most one may be set, and none means
 school-wide (privileged only).
 
+For a student target, the proxy checks changed periods against that student's
+own upstream timetable before delivering a webhook or ntfy push. This keeps
+other elective groups out of personal alerts. A removal requires a cancelled
+period or a previous personal timetable that confirms the student had it.
+Choose a class target to receive changes across the whole class.
+
 Creating a webhook is idempotent for its destination: school, owner, element
 target and URL. POSTing the same destination twice — including two concurrent
 requests — returns the existing id and leaves one row, so a retry cannot

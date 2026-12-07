@@ -361,11 +361,23 @@ func TestHandleTimetableStreamSnapshotThenChange(t *testing.T) {
 		t.Errorf("content-type = %q, want text/event-stream", ct)
 	}
 
-	// publish a change for this class -> snapshot should be followed by a change event
+	// The default personal stream excludes changes outside the student's own
+	// timetable, even when both were in the same class change batch.
+	const date = "2026-12-08"
+	p.ownStudentDays.putWindow("testschool", 7, date, date, []map[string]any{
+		reconPeriod(10, date, "12:30", "13:15", 1, 2, 3),
+	}, time.Now())
 	p.hub.publish("testschool", 5000, notifyMsg{School: "testschool", ClassID: 5000, Version: 2,
-		Changes: []store.PeriodRow{{PeriodID: 10, Kind: "ADDED"}}})
+		Changes: []store.PeriodRow{
+			{PeriodID: 10, Kind: "ADDED", Start: date + "T12:30Z"},
+			{PeriodID: 11, Kind: "ADDED", Start: date + "T14:10Z", Subject: "Wahlpflichtunterricht"},
+		}})
 	if got := waitForBytes(t, rec, []byte("event: change")); !bytes.Contains(got, []byte("event: change")) {
 		t.Fatalf("no change event after publish; body = %s", got)
+	}
+	got := waitForBytes(t, rec, []byte(`"PeriodID":10`))
+	if !bytes.Contains(got, []byte(`"PeriodID":10`)) || bytes.Contains(got, []byte(`"PeriodID":11`)) {
+		t.Fatalf("unexpected personal stream changes: %s", got)
 	}
 
 	cancel()
