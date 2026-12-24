@@ -276,7 +276,10 @@ func TestKeyLoginMasterDataUnpooledSchoolLeftUntouched(t *testing.T) {
 	// A school whose classes are not in the pool has no klassen to rewrite, so
 	// the upstream body must pass through byte-for-byte.
 	f := &fakeUpstream{userDataBody: masterDataLoginBody}
-	p, _ := newFakeProxyUpstream(t, f)
+	p, st := newFakeProxyUpstream(t, f)
+	if err := st.UpsertSecret("owen", "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"); err != nil {
+		t.Fatal(err)
+	}
 	// no users seeded -> pool empty
 	rec := mdLogin(t, p)
 	var resp map[string]any

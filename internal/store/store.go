@@ -838,19 +838,24 @@ func (s *Store) normalizeUsernames() error {
 		}
 
 		// Merge secrets (newest non-empty wins) and perms (OR; boosted beats
-		// recon in the impossible conflict case) across every variant.
-		var sec string
+		// recon in the impossible conflict case) across every variant. Keep the
+		// password and school columns too: dropping them here used to strand the
+		// canonical account with a school-less credential on the next login.
+		var sec, secPass, secSchool string
 		var secAt int64
 		perms := map[string]bool{}
 		for _, m := range g {
-			var msec string
+			var msec, mpass, mschool string
 			var mat int64
-			if err := s.loadSecretRow(tx, m.Username, &msec, &mat); err != nil {
+			if err := s.loadSecretRow(tx, m.Username, &msec, &mpass, &mschool, &mat); err != nil {
 				tx.Rollback()
 				return err
 			}
-			if msec != "" && (sec == "" || mat >= secAt) {
-				sec, secAt = msec, mat
+			if (msec != "" || mpass != "") && (sec == "" && secPass == "" || mat >= secAt) {
+				sec, secPass, secSchool, secAt = msec, mpass, mschool, mat
+			}
+			if secSchool == "" && mschool != "" {
+				secSchool = mschool
 			}
 			if err := s.loadPerms(tx, m.Username, perms); err != nil {
 				tx.Rollback()
@@ -903,9 +908,9 @@ func (s *Store) normalizeUsernames() error {
 			tx.Rollback()
 			return err
 		}
-		if sec != "" {
-			if _, err := tx.Exec(`INSERT INTO secrets (username, secret, updated_at) VALUES (?,?,?)`,
-				key, sec, secAt); err != nil {
+		if sec != "" || secPass != "" {
+			if _, err := tx.Exec(`INSERT INTO secrets (username, secret, password, school, updated_at) VALUES (?,?,?,?,?)`,
+				key, sec, secPass, secSchool, secAt); err != nil {
 				tx.Rollback()
 				return err
 			}
@@ -977,10 +982,10 @@ func (s *Store) hasCaseVariant(username string) bool {
 	return false
 }
 
-func (s *Store) loadSecretRow(tx *sql.Tx, username string, sec *string, at *int64) error {
-	*sec = ""
+func (s *Store) loadSecretRow(tx *sql.Tx, username string, sec, password, school *string, at *int64) error {
+	*sec, *password, *school = "", "", ""
 	*at = 0
-	err := tx.QueryRow(`SELECT secret, updated_at FROM secrets WHERE username=?`, username).Scan(sec, at)
+	err := tx.QueryRow(`SELECT secret, password, school, updated_at FROM secrets WHERE username=?`, username).Scan(sec, password, school, at)
 	if err == sql.ErrNoRows {
 		return nil
 	}
@@ -2470,8 +2475,10 @@ func (s *Store) upsertUser(u *User, login bool) error {
 		SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?
 		WHERE NOT ? OR EXISTS (SELECT 1 FROM secrets WHERE username=? AND school=?)
 		ON CONFLICT(username) DO UPDATE SET
-			password=excluded.password,
-			method=excluded.method,
+			-- An OTP-only app login carries no reusable credential. Never let it
+			-- wipe a password/key already enrolled on this account.
+			password=CASE WHEN ? AND excluded.password='' THEN users.password ELSE excluded.password END,
+			method=CASE WHEN ? AND excluded.password='' THEN users.method ELSE excluded.method END,
 			person_id=excluded.person_id,
 			person_type=excluded.person_type,
 			class_id=excluded.class_id,
@@ -2488,7 +2495,8 @@ func (s *Store) upsertUser(u *User, login bool) error {
 		WHERE NOT ? OR users.school=excluded.school`,
 		u.Username, u.Password, u.Method, u.PersonID, u.PersonType,
 		u.ClassID, u.ClassName, u.Email, u.DisplayName,
-		u.CreatedAt.Unix(), now.Unix(), u.School, admin, login, u.Username, u.School, login)
+		u.CreatedAt.Unix(), now.Unix(), u.School, admin,
+		login, u.Username, u.School, login, login, login)
 	if err != nil {
 		return err
 	}
@@ -2792,10 +2800,25 @@ func (s *Store) ListStudents(school string) ([]*User, error) {
 // private data, subscriptions, app sessions and personal calendar tokens. Global switches are
 // untouched.
 func (s *Store) DeleteUser(username string) (int64, error) {
+	return s.clearUserData(username, false)
+}
+
+// ClearUserData removes everything tied to an account while keeping the account
+// itself (and its school and admin flag) so the next sign-in re-enrols it cleanly.
+// Credentials, upstream identity/class, per-user permissions, sessions, tokens,
+// subscriptions and private data are all removed.
+func (s *Store) ClearUserData(username string) (int64, error) {
+	return s.clearUserData(username, true)
+}
+
+func (s *Store) clearUserData(username string, keepAccount bool) (int64, error) {
 	username = norm(username)
 	u, err := s.GetUser(username)
 	if err != nil {
 		return 0, err
+	}
+	if !keepAccount && u == nil {
+		return 0, nil
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -2812,7 +2835,16 @@ func (s *Store) DeleteUser(username string) (int64, error) {
 		n += c
 		return nil
 	}
-	if err := del(`DELETE FROM users WHERE username=?`, username); err != nil {
+	if keepAccount {
+		res, err := tx.Exec(`UPDATE users SET password='', method='password', person_id=0, person_type=0,
+			class_id=0, class_name='', email='', display_name='', last_seen=0 WHERE username=?`, username)
+		if err != nil {
+			tx.Rollback()
+			return 0, err
+		}
+		c, _ := res.RowsAffected()
+		n += c
+	} else if err := del(`DELETE FROM users WHERE username=?`, username); err != nil {
 		tx.Rollback()
 		return 0, err
 	}
@@ -2862,6 +2894,31 @@ func (s *Store) DeleteUser(username string) (int64, error) {
 		return 0, err
 	}
 	return n, nil
+}
+
+// IncompleteAccounts lists accounts that recorded an upstream identity/class
+// without a reusable credential. They cannot fetch background timetables and
+// must sign in again with a password or app key; the proxy blocks their API
+// access until then.
+func (s *Store) IncompleteAccounts() ([]string, error) {
+	rows, err := s.db.Query(`SELECT u.username FROM users u
+		LEFT JOIN secrets s ON s.username=u.username
+		WHERE u.password='' AND COALESCE(s.secret,'')='' AND COALESCE(s.password,'')=''
+			AND (u.person_id>0 OR u.class_id>0 OR u.class_name<>'')
+		ORDER BY u.username`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) scanUser(row *sql.Row) (*User, error) {

@@ -7,11 +7,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"untis-proxy/internal/access"
 	"untis-proxy/internal/store"
+	"untis-proxy/internal/untis"
 )
 
 func TestBetterUntisKeyLoginThenPersonalTimetable(t *testing.T) {
+	const secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+	code := untis.TOTPAt(secret, time.Now())
 	for _, account := range []struct {
 		name, kind string
 		personType int
@@ -37,11 +41,20 @@ func TestBetterUntisKeyLoginThenPersonalTimetable(t *testing.T) {
 					handler.ServeHTTP(w, r)
 					return w
 				}
-				auth := map[string]any{"user": account.name, "otp": 12345, "clientTime": 1790000000000}
+				auth := map[string]any{"user": account.name, "otp": code, "clientTime": 1790000000000}
+				// First app login carrying only a one-time code is refused with
+				// -8520 until a reusable credential is enrolled.
+				blocked := post("getUserData2017", internBody("getUserData2017", map[string]any{"auth": auth}), nil)
+				if findCookie(blocked, "JSESSIONID") != "" || errCode(t, blocked) != -8520 {
+					t.Fatalf("OTP-only login should be refused with -8520: %s", blocked.Body.String())
+				}
+				if err := st.UpsertSecret(account.name, secret); err != nil {
+					t.Fatal(err)
+				}
 				login := post("getUserData2017", internBody("getUserData2017", map[string]any{"auth": auth}), nil)
 				sid := findCookie(login, "JSESSIONID")
 				u, err := st.GetUserInSchool("testschool", account.name)
-				if sid == "" || err != nil || u == nil || u.PersonType != int64(account.personType) || u.PersonID != 7 || u.Password != "" {
+				if sid == "" || err != nil || u == nil || u.PersonType != int64(account.personType) || u.PersonID != 7 || u.Password != secret {
 					t.Fatalf("key login did not register the expected identity: %s", login.Body.String())
 				}
 				var cookie *http.Cookie
@@ -55,8 +68,11 @@ func TestBetterUntisKeyLoginThenPersonalTimetable(t *testing.T) {
 					t.Fatalf("first personal timetable failed: HTTP %d %s", timetable.Code, timetable.Body.String())
 				}
 				calls := f.Forwards()
-				if len(calls) != 1 || !strings.Contains(string(calls[0].Body), `"otp":12345`) || strings.Contains(calls[0].Cookie, "JSESSIONID") {
-					t.Fatal("personal timetable did not use only the app's current upstream code")
+				if len(calls) != 1 || !strings.Contains(string(calls[0].Body), `"otp":"`+code+`"`) {
+					t.Fatal("personal timetable did not use the app's current upstream code")
+				}
+				if account.personType == 5 && strings.Contains(calls[0].Cookie, "JSESSIONID") {
+					t.Fatal("student personal timetable should not reuse the upstream session cookie")
 				}
 			})
 		}

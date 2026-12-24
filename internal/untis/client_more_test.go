@@ -147,6 +147,33 @@ func TestResolveServerHostFallsBackOnFailure(t *testing.T) {
 	})
 }
 
+func TestServerForRetriesAfterEmptyResolution(t *testing.T) {
+	// A failed school search at boot must not cache an empty host: once the
+	// search recovers, the next call resolves the real upstream (the bug that
+	// kept the dev beta degraded for two days until a restart).
+	searches := 0
+	hc := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		searches++
+		if searches == 1 {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return jsonResponse(`{"result":{"schools":[{"loginName":"testschool","server":"testschool.webuntis.com"}]}}`), nil
+	})}
+	c := New(Config{HTTPClient: hc})
+	if got := c.serverFor("testschool"); got != "" {
+		t.Errorf("first serverFor = %q, want empty while search is down", got)
+	}
+	if got := c.serverFor("testschool"); got != "testschool.webuntis.com" {
+		t.Errorf("second serverFor = %q, want the resolved host", got)
+	}
+	if got := c.serverFor("testschool"); got != "testschool.webuntis.com" {
+		t.Errorf("third serverFor = %q, want the cached host", got)
+	}
+	if searches != 2 {
+		t.Errorf("school search called %d times, want 2 (failure + success)", searches)
+	}
+}
+
 // fakeAPI records every request and answers from a path-keyed body map.
 type fakeAPI struct {
 	mu       sync.Mutex

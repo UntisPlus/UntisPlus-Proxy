@@ -2051,6 +2051,44 @@ type accountClass struct {
 }
 
 func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []string) {
+	// POST /admin/users/repair-incomplete clears the stale identity and pool
+	// contribution of accounts that saved a class/person without a reusable
+	// credential. They then re-enrol cleanly on their next real sign-in.
+	if r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "repair-incomplete" {
+		names, err := p.store.IncompleteAccounts()
+		if err != nil {
+			p.writeJSON(w, map[string]any{"error": "store error"})
+			return
+		}
+		repaired := make([]string, 0, len(names))
+		for _, name := range names {
+			if _, err := p.store.ClearUserData(name); err != nil {
+				p.writeJSON(w, map[string]any{"error": "store error"})
+				return
+			}
+			p.sessions.DeleteUser(name)
+			repaired = append(repaired, name)
+		}
+		p.audit(r, p.opts.School, "user.repair-incomplete", "", strings.Join(repaired, ","))
+		p.writeJSON(w, map[string]any{"repaired": repaired, "count": len(repaired)})
+		return
+	}
+
+	// POST /admin/users/{u}/clear wipes everything tied to the account while
+	// keeping the account row (school and admin flag) for a fresh sign-in.
+	if r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "clear" {
+		username := parts[0]
+		n, err := p.store.ClearUserData(username)
+		if err != nil {
+			p.writeJSON(w, map[string]any{"error": "store error"})
+			return
+		}
+		p.sessions.DeleteUser(username)
+		p.audit(r, p.opts.School, "user.clear-data", username, "")
+		p.writeJSON(w, map[string]any{"cleared": n > 0})
+		return
+	}
+
 	if r.Method == http.MethodGet && len(parts) == 0 {
 		users, err := p.store.ListUsers()
 		if err != nil {

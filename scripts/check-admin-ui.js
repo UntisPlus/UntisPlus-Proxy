@@ -40,7 +40,7 @@ for (const legacy of ['<th>Boosted</th>', 'boosted — raw teacher-account forwa
     process.exit(1);
   }
 }
-for (const expected of ['Create permission groups', 'Default access by account type', 'Assign groups to people', 'simpleGroupTemplate', 'Advanced permission settings', 'Manage access']) {
+for (const expected of ['Create permission groups', 'Default access by account type', 'Assign groups to people', 'simpleGroupTemplate', 'Advanced permission settings', 'Manage access', 'Clear data', 'Delete account', 'Repair incomplete accounts']) {
   if (html.indexOf(expected) < 0) {
     console.error('check-admin-ui: new permissions workflow is missing: ' + expected);
     process.exit(1);
@@ -91,6 +91,7 @@ var document = {
 var window = { addEventListener: function(){} };
 var setTimeout = function(){ return 0; };
 var clearTimeout = function(){};
+var confirm = function(){ return true; };
 `;
 
 // Stub the two endpoints the pickers read and the events POST, so the check is
@@ -374,6 +375,20 @@ must(defaultSchool()==='schuldorf', 'defaultSchool() is not the running school')
   must(inheritanceCalls[1].body.inherit===false,'automatic inheritance off not sent');
   loadSimpleUserAccess=originalUserReload;
   must(formatPersonCompatibility({storedRole:'teacher',upstreamAdmin:null}).includes('Not reported by upstream'),'unknown upstream administrator mislabelled');
+
+  // Per-user cleanup and bulk repair actions must hit the intended endpoints,
+  // with usernames URL-encoded so quotes/slashes cannot break the route.
+  const cleanupCalls=[];
+  api=async(method,path,body)=>{cleanupCalls.push({method,path,body});return {count:1,repaired:['broken']};};
+  loadUsers=async()=>{}; renderCards=async()=>{};
+  await clearUserData("a'b#c");
+  await delUser("a'b#c");
+  allUsers=[{username:'broken',replayable:false,personId:7,classId:10,classes:[]}];
+  await repairIncompleteAccounts();
+  must(cleanupCalls.length===3,'cleanup handlers did not issue all three requests');
+  must(cleanupCalls[0].method==='POST'&&cleanupCalls[0].path==="users/a'b%23c/clear",'clear-data endpoint or encoding wrong: '+cleanupCalls[0].path);
+  must(cleanupCalls[1].method==='DELETE'&&cleanupCalls[1].path==="users/a'b%23c",'delete-account endpoint or encoding wrong: '+cleanupCalls[1].path);
+  must(cleanupCalls[2].method==='POST'&&cleanupCalls[2].path==='users/repair-incomplete','bulk repair endpoint wrong: '+cleanupCalls[2].path);
   console.log('check-admin-ui: all admin UI checks passed');
 })().catch(function(e){ console.error('FAIL: ' + (e && e.stack || e)); process.exit(1); });
 `;

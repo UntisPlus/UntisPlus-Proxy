@@ -252,7 +252,10 @@ func TestEnrollmentSharesCredentialGuessingLimit(t *testing.T) {
 
 func TestKeyLoginReplacesUntrustedClientTimestamp(t *testing.T) {
 	f := &fakeUntis{}
-	p, _, _ := newFakeProxy(t, f)
+	p, st, _ := newFakeProxy(t, f)
+	if err := st.UpsertSecret("test-user", "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"); err != nil {
+		t.Fatal(err)
+	}
 	old := time.Now().Add(-24 * time.Hour).UnixMilli()
 	body := internBody("getUserData2017", map[string]any{"auth": map[string]any{"user": "test-user", "otp": "123456", "clientTime": old}})
 	before := time.Now().Add(-time.Second).UnixMilli()
@@ -273,6 +276,9 @@ func TestKeyLoginCannotClaimAdministrator(t *testing.T) {
 	for _, provisioned := range []bool{false, true} {
 		t.Run(fmt.Sprint("provisioned=", provisioned), func(t *testing.T) {
 			p, st, _ := newFakeProxy(t, &fakeUntis{})
+			if err := st.UpsertSecret("test-user", "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"); err != nil {
+				t.Fatal(err)
+			}
 			if err := st.SetAdmin("bob", false); err != nil {
 				t.Fatal(err)
 			}

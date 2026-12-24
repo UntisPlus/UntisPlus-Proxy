@@ -163,7 +163,12 @@ func (c *Client) serverFor(school string) string {
 	if resolved := c.resolveServerHost(school); resolved != "" {
 		h = resolved
 	}
-	c.servers[school] = h
+	// Never cache an empty result: a transient school-search failure at boot
+	// must not pin the school to "https:///..." until the process restarts.
+	// The next call retries resolution and falls back to cfg.Server meanwhile.
+	if h != "" {
+		c.servers[school] = h
+	}
 	return h
 }
 

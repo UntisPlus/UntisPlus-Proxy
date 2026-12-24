@@ -232,17 +232,22 @@ func TestAndroidKeyLoginPreservesNumericOTP(t *testing.T) {
 		"user": "android-user", "otp": 12345,
 	}})
 	rec := internReq(t, p, "getUserData2017", "", body)
-	if findCookie(rec, "JSESSIONID") == "" {
-		t.Fatalf("Android key login failed: %s", rec.Body.String())
-	}
 	f.mu.Lock()
 	got := f.loginAuth["otp"]
 	f.mu.Unlock()
 	if got != float64(12345) {
 		t.Fatalf("expected a numeric upstream OTP, got %T", got)
 	}
+	// A one-time code without a reusable credential must be blocked (-8520)
+	// so the app is forced to sign in again with a password or app key.
+	if findCookie(rec, "JSESSIONID") != "" || errCode(t, rec) != -8520 {
+		t.Fatalf("OTP-only login should be refused with -8520: %s", rec.Body.String())
+	}
 	if key, password, err := st.SchoolCredential("testschool", "android-user"); err != nil || key != "" || password != "" {
 		t.Fatal("a one-time code registered reusable credentials")
+	}
+	if u, _ := st.GetUserInSchool("testschool", "android-user"); u != nil {
+		t.Fatal("a one-time code created a half-enrolled account")
 	}
 }
 
@@ -251,7 +256,7 @@ func TestAppLoginWithExplicitKeyEnrolsReusableCredential(t *testing.T) {
 	const secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
 	f := &fakeUntis{}
 	p, st, _ := newFakeProxy(t, f)
-	login := func(key string) {
+	login := func(key string, wantSession bool) {
 		t.Helper()
 		now := time.Now()
 		code, err := strconv.Atoi(untis.TOTPAt(secret, now))
@@ -263,6 +268,12 @@ func TestAppLoginWithExplicitKeyEnrolsReusableCredential(t *testing.T) {
 			auth["key"] = key
 		}
 		rec := internReq(t, p, "getUserData2017", "", internBody("getUserData2017", map[string]any{"auth": auth}))
+		if !wantSession {
+			if findCookie(rec, "JSESSIONID") != "" || errCode(t, rec) != -8520 {
+				t.Fatalf("OTP-only login should be refused with -8520: %s", rec.Body.String())
+			}
+			return
+		}
 		if findCookie(rec, "JSESSIONID") == "" {
 			t.Fatalf("expected a login session: %s", rec.Body.String())
 		}
@@ -280,16 +291,16 @@ func TestAppLoginWithExplicitKeyEnrolsReusableCredential(t *testing.T) {
 			t.Fatal("unexpected saved credential status")
 		}
 		u, err := st.GetUserInSchool("testschool", user)
-		if err != nil || u == nil || u.Method != "key" || (u.Password != "") != (want != "") {
+		if err != nil || (u == nil) != (want == "") || (u != nil && (u.Method != "key" || (u.Password != "") != (want != ""))) {
 			t.Fatal("account row does not agree with enrolled credential")
 		}
 	}
 
-	login("")
+	login("", false)
 	assertStatus("")
-	login(secret)
+	login(secret, true)
 	assertStatus(secret)
-	login("")
+	login("", true)
 	assertStatus(secret)
 }
 

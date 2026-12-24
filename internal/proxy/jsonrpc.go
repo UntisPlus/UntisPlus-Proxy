@@ -76,6 +76,10 @@ func (p *Proxy) preserveUserIdentity(user *store.User) {
 	if user.DisplayName == "" {
 		user.DisplayName = existing.DisplayName
 	}
+	if user.Password == "" {
+		user.Password = existing.Password
+		user.Method = existing.Method
+	}
 	user.Admin = existing.Admin
 	user.CreatedAt = existing.CreatedAt
 }

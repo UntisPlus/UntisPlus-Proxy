@@ -528,6 +528,16 @@ func (p *Proxy) keyLogin(w http.ResponseWriter, r *http.Request, school string, 
 	// keep the previously known person/class instead of wiping the row to zeros
 	// (which would kick the user's class out of the pool and break ownership).
 	p.preserveUserIdentity(user)
+	// An OTP-only first app login has no reusable key/password to fetch
+	// background timetables. Refuse the session with the same -8520 "not logged
+	// in" response as an expired token so the app prompts a real login (with a
+	// password or shared secret) instead of leaving a broken half-enrolled
+	// account in the database.
+	if !isAnon && user.Password == "" {
+		go p.untis.Logout(school, cookie)
+		p.writeJSONRPCError(w, req.ID, "not logged in", -8520)
+		return
+	}
 	// The official anonymous login is only a session: don't persist
 	// "#anonymous#" as a pool account or owner.
 	if !isAnon {
