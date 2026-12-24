@@ -682,6 +682,11 @@ func Open(path string) (*Store, error) {
 	if err := addColumnIfMissing(db, "users", "last_pull", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return nil, err
 	}
+	// migration: WebUntis reports -1 for "no class". Normalize legacy rows so
+	// no negative sentinel is treated as a real class donation.
+	if _, err := db.Exec(`UPDATE users SET class_id=0, class_name='' WHERE class_id<0`); err != nil {
+		return nil, err
+	}
 	// backfill: set element_type/element_id on existing tokens
 	if _, err := db.Exec(`UPDATE class_tokens SET element_type='CLASS', element_id=class_id WHERE class_id>0 AND element_type=''`); err != nil {
 		return nil, err
@@ -2429,6 +2434,11 @@ func (s *Store) UpsertLoginUser(u *User) error {
 }
 
 func (s *Store) upsertUser(u *User, login bool) error {
+	if u.ClassID < 0 {
+		// WebUntis uses -1 for "no class"; never persist a negative class id.
+		u.ClassID = 0
+		u.ClassName = ""
+	}
 	now := time.Now()
 	if u.CreatedAt.IsZero() {
 		u.CreatedAt = now

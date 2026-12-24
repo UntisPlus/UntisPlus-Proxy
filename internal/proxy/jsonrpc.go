@@ -60,13 +60,15 @@ func (p *Proxy) preserveUserIdentity(user *store.User) {
 	if err != nil || existing == nil || p.userSchool(existing, p.opts.School) != user.School {
 		return
 	}
-	if user.PersonID == 0 {
+	if user.PersonID <= 0 {
 		user.PersonID = existing.PersonID
 	}
-	if user.PersonType == 0 {
+	if user.PersonType <= 0 {
 		user.PersonType = existing.PersonType
 	}
-	if user.ClassID == 0 {
+	// Upstream uses -1 for "no class", and a degraded PersonInfo can report 0.
+	// Neither must overwrite an already-known class donation.
+	if user.ClassID <= 0 {
 		user.ClassID = existing.ClassID
 		user.ClassName = existing.ClassName
 	}
@@ -117,8 +119,8 @@ func (p *Proxy) authenticate(w http.ResponseWriter, r *http.Request, school stri
 	p.recordLoginSuccess(school, params.User)
 
 	info, _ := p.untis.PersonInfo(school, cookie)
-	if info.ClassID == 0 {
-		if v, ok := res["klasseId"].(float64); ok {
+	if info.ClassID <= 0 {
+		if v, ok := res["klasseId"].(float64); ok && v > 0 {
 			info.ClassID = int64(v)
 		}
 	}

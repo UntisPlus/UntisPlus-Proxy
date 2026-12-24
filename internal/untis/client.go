@@ -510,7 +510,9 @@ func (c *Client) PersonInfo(school, cookie string) (*PersonInfo, error) {
 				KlasseID int64 `json:"klasseId"`
 			} `json:"data"`
 		}
-		if json.Unmarshal(b, &cfg) == nil {
+		if json.Unmarshal(b, &cfg) == nil && cfg.Data.KlasseID > 0 {
+			// WebUntis reports -1 when no class is assigned; never persist a
+			// negative sentinel as a class id.
 			info.ClassID = cfg.Data.KlasseID
 		}
 	}
@@ -541,7 +543,7 @@ func (c *Client) PersonInfo(school, cookie string) (*PersonInfo, error) {
 				info.LinkedPersons = make([]LinkedPerson, 0, len(persons))
 				for _, person := range persons {
 					linked := person.LinkedPerson
-					if linked.ClassID <= 0 {
+					if linked.ClassID <= 0 && person.KlasseID > 0 {
 						linked.ClassID = person.KlasseID
 					}
 					if linked.ClassID <= 0 && linked.ID > 0 && linked.ID == info.PersonID && linked.Type == 5 {

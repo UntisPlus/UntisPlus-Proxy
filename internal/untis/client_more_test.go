@@ -305,6 +305,29 @@ func TestPersonInfoPrefersLoginServicePersonID(t *testing.T) {
 	}
 }
 
+func TestPersonInfoNormalizesNegativeClassSentinel(t *testing.T) {
+	f := &fakeAPI{
+		bodies: map[string]string{
+			"/WebUntis/api/app/config": `{"data":{"loginServiceConfig":{"user":{
+				"personId":77,"persons":[{"id":77,"type":5,"klasseId":-1,"displayName":"Student"}]}}}}`,
+			"/WebUntis/api/daytimetable/config": `{"data":{"klasseId":-1}}`,
+		},
+	}
+	c := newFakeAPI(t, f)
+	info, err := c.PersonInfo("testschool", "JSESSIONID=abc")
+	if err != nil {
+		t.Fatalf("PersonInfo: %v", err)
+	}
+	if info.ClassID != 0 {
+		t.Errorf("classID = %d, want 0 for the -1 sentinel", info.ClassID)
+	}
+	for _, linked := range info.LinkedPersons {
+		if linked.ClassID < 0 {
+			t.Errorf("linked person %d kept negative class %d", linked.ID, linked.ClassID)
+		}
+	}
+}
+
 func TestPersonInfoSurvivesBrokenConfig(t *testing.T) {
 	f := &fakeAPI{
 		bodies: map[string]string{},

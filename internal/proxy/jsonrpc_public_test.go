@@ -101,6 +101,45 @@ func TestAuthenticateHappyPath(t *testing.T) {
 	}
 }
 
+// TestAuthenticatePreservesIdentityOnNegativeClassSentinel covers WebUntis
+// reporting klasseId -1 (no class assigned) during a login: an existing
+// account must keep its known class instead of accumulating a broken -1
+// enrolment that triggers a dashboard warning and leaves no pool owner.
+func TestAuthenticatePreservesIdentityOnNegativeClassSentinel(t *testing.T) {
+	f := &fakeUpstream{
+		authenticateBody: `{"jsonrpc":"2.0","id":"upstream","result":{"sessionId":"authsid","personType":5,"personId":7007,"klasseId":-1}}`,
+		restBody: `{"data":{"klasseId":-1,"loginServiceConfig":{"user":{
+			"personId":7007,"persons":[{"id":7007,"type":5,"klasseId":-1,"displayName":"Student"}]}}}}`,
+	}
+	p, st := newFakeProxyUpstream(t, f)
+	if err := st.UpsertUser(&store.User{
+		Username: "owen", School: "testschool", Method: "key",
+		PersonID: 7007, PersonType: 5, ClassID: 5000, ClassName: "10a",
+		Password: "oldsecret",
+	}); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	rec := publicJSONRPCReq(t, p, `{"jsonrpc":"2.0","id":"a","method":"authenticate","params":{"user":"owen","password":"pw"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Result struct {
+			KlasseID int64 `json:"klasseId"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Result.KlasseID != 5000 {
+		t.Errorf("login result klasseId = %d, want preserved 5000", out.Result.KlasseID)
+	}
+	u, err := st.GetUser("owen")
+	if err != nil || u == nil || u.ClassID != 5000 || u.ClassName != "10a" {
+		t.Fatalf("stored identity = %+v (%v), want preserved class 5000/10a", u, err)
+	}
+}
+
 // TestAuthenticatePreservesIdentityOnDegradedPersonInfo pins the fix for a
 // login that authenticates upstream but comes back without person data (a
 // PersonInfo hiccup). The stored account's person/class and admin flag must
