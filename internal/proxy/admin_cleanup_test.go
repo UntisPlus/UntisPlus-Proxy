@@ -57,7 +57,14 @@ func TestAdminClearUserDataAndRepairIncomplete(t *testing.T) {
 
 	// An incomplete account with an identity but no reusable credential is
 	// repaired in bulk; complete accounts are left alone.
-	if err := st.UpsertUser(&store.User{Username: "broken", School: "testschool", PersonID: 8, ClassID: 5001}); err != nil {
+	if err := st.UpsertUser(&store.User{Username: "broken", School: "testschool", PersonType: 5, PersonID: 8, ClassID: 5001}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPerm("broken", store.FeatureRecon, true); err != nil {
+		t.Fatal(err)
+	}
+	brokenSession := p.sessions.New("broken", 5001)
+	if err := st.SaveSession(brokenSession.ID, "broken", 5001, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.UpsertUser(&store.User{Username: "healthy", School: "testschool", Password: "key", Method: "key", PersonID: 9, ClassID: 5002}); err != nil {
@@ -77,8 +84,14 @@ func TestAdminClearUserDataAndRepairIncomplete(t *testing.T) {
 	if repaired.Count != 1 || len(repaired.Repaired) != 1 || repaired.Repaired[0] != "broken" {
 		t.Fatalf("repair response = %+v, want [broken]", repaired)
 	}
-	if b, _ := st.GetUser("broken"); b == nil || b.PersonID != 0 || b.ClassID != 0 {
-		t.Fatalf("broken account was not reset: %+v", b)
+	if b, _ := st.GetUser("broken"); b == nil || b.PersonID != 8 || b.PersonType != 5 || b.ClassID != 0 {
+		t.Fatalf("broken account was not repaired cleanly: %+v", b)
+	}
+	if allowed, err := st.HasPerm("broken", store.FeatureRecon); err != nil || !allowed {
+		t.Fatalf("repair wiped the user's permissions: %v %v", allowed, err)
+	}
+	if p.sessions.Get(brokenSession.ID) != nil {
+		t.Fatal("repair did not revoke the incomplete account's session")
 	}
 	if h, _ := st.GetUser("healthy"); h == nil || h.Password != "key" || h.ClassID != 5002 {
 		t.Fatalf("healthy account was disturbed: %+v", h)

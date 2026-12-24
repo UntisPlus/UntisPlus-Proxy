@@ -1649,9 +1649,9 @@ async function clearUserData(u){
 }
 async function delUser(u){ if(!confirm('Delete account '+u+' and ALL data tied to it? This cannot be undone.')) return; await api('DELETE','users/'+encodeURIComponent(u)); log('deleted '+u); await loadUsers(); await renderCards(); }
 async function repairIncompleteAccounts(){
-  const incomplete=(allUsers||[]).filter(u=>u.replayable===false&&(Number(u.personId||0)>0||Number(u.classId||0)>0||(u.classes||[]).length>0)).map(u=>u.username);
+  const incomplete=(allUsers||[]).filter(u=>u.replayable===false&&(Number(u.classId||0)>0||(u.classes||[]).length>0)).map(u=>u.username);
   if(!incomplete.length){ log('no incomplete accounts to repair'); return; }
-  if(!confirm('Clear stale enrolment data for '+incomplete.length+' account(s) with no saved reusable credential?\n\n'+incomplete.join(', ')+'\n\nThey will be blocked until they sign in again with a password or app key.')) return;
+  if(!confirm('Clear the stale class donation for '+incomplete.length+' account(s) with no saved reusable credential?\n\n'+incomplete.join(', ')+'\n\nPermissions, groups and identity stay unchanged. They must sign in again with a password or app key.')) return;
   const d=await api('POST','users/repair-incomplete');
   log('repaired '+(d.count||0)+' incomplete account(s): '+(d.repaired||[]).join(', '));
   await loadUsers(); await renderCards();

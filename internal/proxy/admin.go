@@ -2051,9 +2051,9 @@ type accountClass struct {
 }
 
 func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []string) {
-	// POST /admin/users/repair-incomplete clears the stale identity and pool
-	// contribution of accounts that saved a class/person without a reusable
-	// credential. They then re-enrol cleanly on their next real sign-in.
+	// POST /admin/users/repair-incomplete removes only the stale class donation
+	// of accounts with no reusable credential, stopping ownerless pool polling.
+	// Permissions, group assignments and identity are preserved verbatim.
 	if r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "repair-incomplete" {
 		names, err := p.store.IncompleteAccounts()
 		if err != nil {
@@ -2062,7 +2062,7 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 		}
 		repaired := make([]string, 0, len(names))
 		for _, name := range names {
-			if _, err := p.store.ClearUserData(name); err != nil {
+			if _, err := p.store.RepairIncompleteUser(name); err != nil {
 				p.writeJSON(w, map[string]any{"error": "store error"})
 				return
 			}

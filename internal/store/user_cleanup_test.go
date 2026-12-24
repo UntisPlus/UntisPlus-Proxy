@@ -110,6 +110,12 @@ func TestIncompleteAccounts(t *testing.T) {
 	if err := st.UpsertSecret(complete, "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.SetPerm(incomplete, FeatureRecon, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveSession("sid-incomplete", incomplete, 5001, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	names, err := st.IncompleteAccounts()
 	if err != nil {
 		t.Fatal(err)
@@ -117,12 +123,24 @@ func TestIncompleteAccounts(t *testing.T) {
 	if len(names) != 1 || names[0] != incomplete {
 		t.Fatalf("IncompleteAccounts = %v, want [%s]", names, incomplete)
 	}
-	if _, err := st.ClearUserData(incomplete); err != nil {
+	if _, err := st.RepairIncompleteUser(incomplete); err != nil {
 		t.Fatal(err)
 	}
 	names, err = st.IncompleteAccounts()
 	if err != nil || len(names) != 0 {
 		t.Fatalf("IncompleteAccounts after repair = %v (%v), want empty", names, err)
+	}
+	u, err := st.GetUser(incomplete)
+	if err != nil || u == nil || u.PersonID != 8 || u.ClassID != 0 || u.Password != "" {
+		t.Fatalf("repair lost identity or kept the class: %+v %v", u, err)
+	}
+	allowed, err := st.HasPerm(incomplete, FeatureRecon)
+	if err != nil || !allowed {
+		t.Fatalf("repair wiped the user's permissions: %v %v", allowed, err)
+	}
+	var sessions int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM proxy_sessions WHERE username=?`, incomplete).Scan(&sessions); err != nil || sessions != 0 {
+		t.Fatalf("repair left %d active sessions (%v)", sessions, err)
 	}
 }
 

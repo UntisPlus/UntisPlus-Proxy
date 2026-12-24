@@ -2896,15 +2896,42 @@ func (s *Store) clearUserData(username string, keepAccount bool) (int64, error) 
 	return n, nil
 }
 
-// IncompleteAccounts lists accounts that recorded an upstream identity/class
-// without a reusable credential. They cannot fetch background timetables and
-// must sign in again with a password or app key; the proxy blocks their API
-// access until then.
+// RepairIncompleteUser removes the stale class donation of an account that has
+// no reusable credential, so it stops being counted as an ownerless pooled
+// class. Everything else — person identity, role, permissions, group
+// assignments, tokens and private data — is deliberately left untouched; the
+// user keeps the exact same access once they sign in again.
+func (s *Store) RepairIncompleteUser(username string) (int64, error) {
+	username = norm(username)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`UPDATE users SET class_id=0, class_name='', last_seen=0 WHERE username=?`, username)
+	if err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if _, err := tx.Exec(`DELETE FROM proxy_sessions WHERE username=?`, username); err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		tx.Rollback()
+		return 0, err
+	}
+	return n, nil
+}
+
+// IncompleteAccounts lists accounts that donated a class to the pool without a
+// reusable credential. They cannot fetch background timetables for that class
+// and must sign in again with a password or app key.
 func (s *Store) IncompleteAccounts() ([]string, error) {
 	rows, err := s.db.Query(`SELECT u.username FROM users u
 		LEFT JOIN secrets s ON s.username=u.username
 		WHERE u.password='' AND COALESCE(s.secret,'')='' AND COALESCE(s.password,'')=''
-			AND (u.person_id>0 OR u.class_id>0 OR u.class_name<>'')
+			AND (u.class_id>0 OR u.class_name<>'')
 		ORDER BY u.username`)
 	if err != nil {
 		return nil, err
