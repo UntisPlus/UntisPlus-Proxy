@@ -2096,6 +2096,7 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 			return
 		}
 		permRows, _ := p.store.AllPerms()
+		lastPulls, _ := p.store.LastPulls()
 		perms := map[string]map[string]bool{}
 		for _, pr := range permRows {
 			if perms[pr.Username] == nil {
@@ -2161,6 +2162,7 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 				"displayName":           u.DisplayName,
 				"email":                 u.Email,
 				"lastSeen":              u.LastSeen.Unix(),
+				"lastPull":              lastPulls[u.Username],
 				"replayable":            u.Password != "",
 				"credentialStatusKnown": credentialErr == nil,
 				"hasSharedSecret":       hasSharedSecret,

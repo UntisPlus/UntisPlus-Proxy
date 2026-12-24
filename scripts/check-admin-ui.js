@@ -66,6 +66,7 @@ script = script.split('\n(function init(){')[0];
 // addEvent touch. `$` and `log` are declared by admin.js itself, so they must
 // not appear here or the two declarations collide.
 const shim = `
+var _pageHtml = ${JSON.stringify(html)};
 var _els = {};
 function _sel(id){
   if(!_els[id]){
@@ -321,9 +322,9 @@ must(defaultSchool()==='schuldorf', 'defaultSchool() is not the running school')
 
   fetch=async function(url){
     if(url.endsWith('/users'))return jsonResponse({users:[
-      {username:'parent-test',accountType:'parent',classes:[{name:'A7'},{name:'B8'}]},
+      {username:'parent-test',accountType:'parent',classes:[{name:'A7'},{name:'B8'}],lastSeen:1766572800,lastPull:1766580000},
       {username:'teacher-test',accountType:'teacher',classes:[]},
-      {username:'student-test',accountType:'student',classes:[{name:'A7'}]},
+      {username:'student-test',accountType:'student',classes:[{name:'A7'}],lastSeen:1766576400},
     ]});
     return jsonResponse({schools:[{name:'school-a',userCount:2,incompleteCount:1,cleanupEligible:false},{name:'school-b',userCount:0,incompleteCount:0,cleanupEligible:true}]});
   };
@@ -333,6 +334,9 @@ must(defaultSchool()==='schuldorf', 'defaultSchool() is not the running school')
   const table=usersBody.children.map(row=>row.innerHTML).join('');
   must(table.indexOf('Students')<table.indexOf('Teachers')&&table.indexOf('Teachers')<table.indexOf('Guardians / parents'),'users were not grouped by account type');
   must(table.includes('A7, B8')&&table.includes('<td>N/A</td>'),'class cells lost linked classes or the empty-state label');
+  must(_pageHtml.includes('<th>Last login</th>')&&_pageHtml.includes('<th>Last pull</th>'),'last login / last pull columns missing');
+  must(table.includes(new Date(1766572800*1000).toLocaleString())&&table.includes(new Date(1766580000*1000).toLocaleString()),'last login / last pull timestamps were not rendered');
+  must(table.includes('<td>Never</td>'),'missing activity timestamps should show Never');
   const schoolsBody=$('schools').querySelector('tbody');
   schoolsBody.children=[];
   await loadSchools();

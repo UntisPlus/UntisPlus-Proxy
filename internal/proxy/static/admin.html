@@ -629,7 +629,7 @@ input:not([type=checkbox]):not([type=radio]),select{min-height:38px}.help-icon{w
               <input id="uName" placeholder="username to promote as admin" style="min-width:14rem; flex:1">
               <button onclick="addUser()">Promote/add admin</button>
             </div>
-            <div class="table-wrap"><table id="users"><thead><tr><th>User</th><th>Class</th><th>School</th><th>Account type</th><th>Dashboard admin</th><th>Actions</th></tr></thead><tbody></tbody></table></div>
+            <div class="table-wrap"><table id="users"><thead><tr><th>User</th><th>Class</th><th>School</th><th>Account type</th><th>Last login</th><th>Last pull</th><th>Dashboard admin</th><th>Actions</th></tr></thead><tbody></tbody></table></div>
           </div>
         </div>
       </section>
@@ -1614,7 +1614,7 @@ async function loadUsers(refreshAccess=true){
   for(const [type,accounts] of grouped){
     if(!accounts.length)continue;
     const heading=document.createElement('tr');
-    heading.innerHTML='<th colspan="6">'+esc(roleLabel(type))+' <span class="small muted">('+accounts.length+')</span></th>';
+    heading.innerHTML='<th colspan="8">'+esc(roleLabel(type))+' <span class="small muted">('+accounts.length+')</span></th>';
     tb.appendChild(heading);
     accounts.sort((a,b)=>(a.displayName||a.username).localeCompare(b.displayName||b.username,undefined,{sensitivity:'base'})||a.username.localeCompare(b.username));
     for(const u of accounts){
@@ -1625,12 +1625,14 @@ async function loadUsers(refreshAccess=true){
       '<td>'+esc(u.username)+(u.displayName?'<div class="small muted">'+esc(u.displayName)+'</div>':'')+(u.replayable===false?'<div class="small muted">Background timetable fetching unavailable</div>':'')+'</td>'+
       '<td>'+accountClasses(u)+'</td>'+
       '<td>'+esc(u.school||'')+'</td><td>'+esc(accountType)+'</td>'+
+      '<td>'+(esc(fmtTime(u.lastSeen))||'Never')+'</td>'+
+      '<td>'+(esc(fmtTime(u.lastPull))||'Never')+'</td>'+
       '<td><button class="mini '+(u.admin?'danger':'secondary')+'" onclick="setAdmin('+un+','+(!u.admin)+')">'+(u.admin?'Administrator':'Standard')+'</button></td>'+
       '<td><button class="mini secondary" onclick="openUserAccess('+un+')">Manage access</button> <button class="mini secondary" onclick="clearUserData('+un+')">Clear data</button> <button class="mini danger" onclick="delUser('+un+')">Delete account</button></td>';
     tb.appendChild(tr);
     }
   }
-  if(!(d.users||[]).length){ const tr=document.createElement('tr'); tr.innerHTML='<td colspan="6" class="empty">No users yet. Accounts appear after they sign in for the first time.</td>'; tb.appendChild(tr); }
+  if(!(d.users||[]).length){ const tr=document.createElement('tr'); tr.innerHTML='<td colspan="8" class="empty">No users yet. Accounts appear after they sign in for the first time.</td>'; tb.appendChild(tr); }
   if(refreshAccess&&$('simpleAccessSchool')) await loadSimpleAccess();
   try { renderOnboardingFlow(); } catch(e){}
 }

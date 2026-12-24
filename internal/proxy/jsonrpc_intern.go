@@ -1873,6 +1873,9 @@ func (p *Proxy) timetableOwnerOTP(school string, owner *store.User) (string, err
 	if otp == "" {
 		return "", fmt.Errorf("no valid replay key")
 	}
+	// Every credential-backed upstream pull funnels through here. Stamp the
+	// account's last-pull time so the dashboard can show it next to last login.
+	_ = p.store.TouchPull(owner.Username)
 	return otp, nil
 }
 

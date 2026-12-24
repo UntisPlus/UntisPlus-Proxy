@@ -677,6 +677,11 @@ func Open(path string) (*Store, error) {
 	if err := addColumnIfMissing(db, "timetable_versions", "observed_start", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return nil, err
 	}
+	// migration: record the last time an account's reusable credential was used
+	// to pull upstream data, separately from its last app login (last_seen).
+	if err := addColumnIfMissing(db, "users", "last_pull", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return nil, err
+	}
 	// backfill: set element_type/element_id on existing tokens
 	if _, err := db.Exec(`UPDATE class_tokens SET element_type='CLASS', element_id=class_id WHERE class_id>0 AND element_type=''`); err != nil {
 		return nil, err
@@ -2518,6 +2523,34 @@ func (s *Store) Touch(username string) error {
 	return err
 }
 
+// TouchPull stamps the last time this account's saved credential was used to
+// fetch upstream data (pooled timetables, analytics, reconstruction, etc.).
+// It is distinct from Touch/last_seen, which records the last app login.
+func (s *Store) TouchPull(username string) error {
+	_, err := s.db.Exec(`UPDATE users SET last_pull=? WHERE username=?`, time.Now().Unix(), norm(username))
+	return err
+}
+
+// LastPulls returns the last upstream-pull timestamp for every user, in Unix
+// seconds (0 when the account has never been used to pull data).
+func (s *Store) LastPulls() (map[string]int64, error) {
+	rows, err := s.db.Query(`SELECT username, last_pull FROM users`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var name string
+		var ts int64
+		if err := rows.Scan(&name, &ts); err != nil {
+			return nil, err
+		}
+		out[name] = ts
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) GetUser(username string) (*User, error) {
 	return s.scanUser(s.db.QueryRow(
 		`SELECT `+userCols+` FROM users WHERE username=?`,
@@ -2837,7 +2870,7 @@ func (s *Store) clearUserData(username string, keepAccount bool) (int64, error) 
 	}
 	if keepAccount {
 		res, err := tx.Exec(`UPDATE users SET password='', method='password', person_id=0, person_type=0,
-			class_id=0, class_name='', email='', display_name='', last_seen=0 WHERE username=?`, username)
+			class_id=0, class_name='', email='', display_name='', last_seen=0, last_pull=0 WHERE username=?`, username)
 		if err != nil {
 			tx.Rollback()
 			return 0, err
@@ -2907,7 +2940,7 @@ func (s *Store) RepairIncompleteUser(username string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.Exec(`UPDATE users SET class_id=0, class_name='', last_seen=0 WHERE username=?`, username)
+	res, err := tx.Exec(`UPDATE users SET class_id=0, class_name='', last_seen=0, last_pull=0 WHERE username=?`, username)
 	if err != nil {
 		tx.Rollback()
 		return 0, err
