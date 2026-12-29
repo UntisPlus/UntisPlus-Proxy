@@ -624,7 +624,7 @@ input:not([type=checkbox]):not([type=radio]),select{min-height:38px}.help-icon{w
 
         <div class="grid two">
           <div class="panel">
-            <div class="panel-header"><div><h3>Users</h3><p class="desc">Users appear after they have signed in. Proxy administrators can manage this dashboard.</p></div><div class="row"><button class="secondary mini" onclick="repairIncompleteAccounts()">Repair incomplete accounts</button><button class="secondary mini" onclick="clearDeadLogins()">Clear dead logins</button><button class="secondary mini" onclick="loadUsers()">Refresh</button></div></div>
+            <div class="panel-header"><div><h3>Users</h3><p class="desc">Users appear after they have signed in. Observed Untis access distinguishes permission limits from rejected logins; rooms and teachers are unverified.</p></div><div class="row"><button class="secondary mini" onclick="repairIncompleteAccounts()">Repair incomplete accounts</button><button class="secondary mini" onclick="clearDeadLogins()">Clear dead logins</button><button class="secondary mini" onclick="loadUsers()">Refresh</button></div></div>
             <div class="row mb">
               <input id="uName" placeholder="username to promote as admin" style="min-width:14rem; flex:1">
               <button onclick="addUser()">Promote/add admin</button>
@@ -1580,7 +1580,8 @@ function accountClasses(u){
 }
 function upstreamAccessLabel(u){
  const a=u.upstreamAccess||{}, own=a.ownTimetable||'not checked', pool=a.classPoll||'not applicable';
- return 'Untis access observed · personal: '+own.replaceAll('_',' ')+' · shared class: '+pool.replaceAll('_',' ')+' · rooms/teachers: not checked';
+ const shared=pool==='upstream_access_denied'?'denied by Untis (school/account permission)':pool==='upstream_auth_failed'?'login rejected by Untis':pool.replaceAll('_',' ');
+ return 'Observed Untis access · personal timetable: '+own.replaceAll('_',' ')+' · shared class: '+shared+' · rooms/teachers: not checked';
 }
 function accountRegistrationWarnings(u){
  const issues=[];
