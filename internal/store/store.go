@@ -2475,6 +2475,10 @@ func (s *Store) upsertUser(u *User, login bool) error {
 		u.ClassID = 0
 		u.ClassName = ""
 	}
+	if u.PersonID < 0 {
+		// WebUntis also reports -1 for "no school person" on generic accounts.
+		u.PersonID = 0
+	}
 	now := time.Now()
 	if u.CreatedAt.IsZero() {
 		u.CreatedAt = now

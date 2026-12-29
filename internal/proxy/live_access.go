@@ -415,8 +415,12 @@ func (p *Proxy) repairUpstreamIdentity(w http.ResponseWriter, r *http.Request) {
 		next := *u
 		next.School = school
 		p.preserveUserIdentity(&next)
-		guardian := isGuardianInfo(info)
 		changed := false
+		if next.PersonID < 0 {
+			next.PersonID = 0
+			changed = true
+		}
+		guardian := isGuardianInfo(info)
 		// WebUntis uses -1/0 for "no school person" on generic or degraded
 		// logins. A non-positive ID is never a real identity and must not be
 		// persisted as a linked person.

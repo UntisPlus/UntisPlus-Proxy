@@ -38,6 +38,17 @@ func TestLiveAccessResultRoundTrip(t *testing.T) {
 	}
 }
 
+func TestNegativePersonIDNeverPersists(t *testing.T) {
+	st := openTestStore(t)
+	if err := st.UpsertUser(&User{Username: "generic", School: "testschool", PersonID: -1, PersonType: 16}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := st.GetUser("generic")
+	if err != nil || u == nil || u.PersonID != 0 {
+		t.Fatalf("stored user = %+v (%v), want person id 0", u, err)
+	}
+}
+
 func TestAccountReviewRoundTrip(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "review.db"))
 	if err != nil {
