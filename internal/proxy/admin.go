@@ -2219,8 +2219,8 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 			role := p.store.LoginRoleForSchool(school, u.PersonType, links.Guardian)
 			upstreamAccess := map[string]any{
 				"ownTimetable": "not checked",
-				"classPoll":   "not applicable",
-				"otherViews":  "not checked",
+				"classPoll":    "not applicable",
+				"otherViews":   "not checked",
 			}
 			if raw, found, probeErr := p.store.CompatibilityResult(school, u.Username); probeErr == nil && found {
 				var probe compatibilityProbe
