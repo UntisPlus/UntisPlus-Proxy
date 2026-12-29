@@ -2121,6 +2121,30 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 			school := p.userSchool(u, p.opts.School)
 			links, _ := p.store.AccountLinks(school, u.Username)
 			role := p.store.LoginRoleForSchool(school, u.PersonType, links.Guardian)
+			upstreamAccess := map[string]any{
+				"ownTimetable": "not checked",
+				"classPoll":   "not applicable",
+				"otherViews":  "not checked",
+			}
+			if raw, found, probeErr := p.store.CompatibilityResult(school, u.Username); probeErr == nil && found {
+				var probe compatibilityProbe
+				if json.Unmarshal(raw, &probe) == nil && probe.Status != "" {
+					upstreamAccess["ownTimetable"] = probe.Status
+					upstreamAccess["ownTimetableAt"] = probe.CheckedAt
+					upstreamAccess["ownTimetablePeriods"] = probe.PeriodCount
+				}
+			}
+			if u.PersonType == 5 && u.ClassID > 0 {
+				poll := p.stateFor(school).classPoll(u.ClassID)
+				switch {
+				case poll.checkedAt.IsZero():
+					upstreamAccess["classPoll"] = "not checked since restart"
+				case poll.failure == "":
+					upstreamAccess["classPoll"] = "class timetable available"
+				default:
+					upstreamAccess["classPoll"] = string(poll.failure)
+				}
+			}
 			classes := []accountClass{}
 			if role == "parent" {
 				seen := map[accountClass]bool{}
@@ -2157,6 +2181,7 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 				"className":             u.ClassName,
 				"classes":               classes,
 				"accountType":           role,
+				"upstreamAccess":        upstreamAccess,
 				"school":                u.School,
 				"admin":                 u.Admin,
 				"displayName":           u.DisplayName,

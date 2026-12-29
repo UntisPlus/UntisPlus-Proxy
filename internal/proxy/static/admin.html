@@ -1578,6 +1578,10 @@ function accountClasses(u){
  const classes=u.classes||(u.classId||u.className?[{id:u.classId,name:u.className}]:[]);
  return classes.length?classes.map(c=>esc(c.name||('Class '+c.id))).join(', '):'N/A';
 }
+function upstreamAccessLabel(u){
+ const a=u.upstreamAccess||{}, own=a.ownTimetable||'not checked', pool=a.classPoll||'not applicable';
+ return 'Untis access observed · personal: '+own.replaceAll('_',' ')+' · shared class: '+pool.replaceAll('_',' ')+' · rooms/teachers: not checked';
+}
 function accountRegistrationWarnings(u){
  const issues=[];
  if(u.replayable===false)issues.push({code:'credential',title:'Background fetching unavailable',next:u.hasSharedSecret||u.hasPassword?'A reusable credential is recorded, but this account is not ready for background fetching. Check its enrolment.':'App sign-in can work with a one-time code. The server needs a reusable key or password only for background features.'});
@@ -1622,7 +1626,7 @@ async function loadUsers(refreshAccess=true){
     const un = jsq(u.username);
     const accountType=accountTypeLabel(u);
     tr.innerHTML =
-      '<td>'+esc(u.username)+(u.displayName?'<div class="small muted">'+esc(u.displayName)+'</div>':'')+(u.replayable===false?'<div class="small muted">Background timetable fetching unavailable</div>':'')+'</td>'+
+      '<td>'+esc(u.username)+(u.displayName?'<div class="small muted">'+esc(u.displayName)+'</div>':'')+(u.replayable===false?'<div class="small muted">Background timetable fetching unavailable</div>':'')+'<div class="small muted">'+esc(upstreamAccessLabel(u))+'</div></td>'+
       '<td>'+accountClasses(u)+'</td>'+
       '<td>'+esc(u.school||'')+'</td><td>'+esc(accountType)+'</td>'+
       '<td>'+(esc(fmtTime(u.lastSeen))||'Never')+'</td>'+
