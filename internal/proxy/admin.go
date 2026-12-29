@@ -15,7 +15,6 @@ import (
 
 	"untis-proxy/internal/access"
 	"untis-proxy/internal/store"
-	"untis-proxy/internal/untis"
 )
 
 // adminDashboardHTML is the embedded single-page admin UI served at /admin.
@@ -2053,6 +2052,15 @@ type accountClass struct {
 }
 
 func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []string) {
+	if r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "check-access" {
+		p.runLiveAccessChecks(w, r)
+		return
+	}
+	if r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "repair-identity" {
+		p.repairUpstreamIdentity(w, r)
+		return
+	}
+
 	// POST /admin/users/clear-dead-logins verifies saved credentials against
 	// each account's own school. Only a definitive upstream bad-credentials
 	// response clears credentials and proxy sessions; transient failures remain
@@ -2075,44 +2083,33 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 			go func() {
 				defer workers.Done()
 				for user := range jobs {
-					secret, password, credErr := p.store.GetCredential(user.Username)
-					if credErr != nil {
-						results <- result{user.Username, "inconclusive"}
-						continue
-					}
-					if user.Method == "key" && secret == "" {
-						secret = user.Password
-					}
-					if user.Method == "password" && password == "" {
-						password = user.Password
-					}
 					school := p.userSchool(user, p.opts.School)
-					var cookie string
-					if school == "" || (user.Method == "key" && secret == "") || (user.Method == "password" && password == "") || (user.Method != "key" && user.Method != "password") {
-						results <- result{user.Username, "skipped"}
-						continue
-					}
-					var loginErr error
-					if user.Method == "key" {
-						cookie, _, loginErr = p.untis.KeyLogin(school, user.Username, untis.TOTP(secret), time.Now().UnixMilli(), nil)
-					} else {
-						cookie, _, loginErr = p.untis.PasswordLogin(school, user.Username, password, "UntisPlus dead-login check")
-					}
-					if loginErr == nil && cookie != "" {
-						p.untis.Logout(school, cookie)
+					credential := p.liveLogin(user)
+					live, _, _ := p.store.LiveAccessResult(school, user.Username)
+					live.CredentialStatus = credential.status
+					live.CredentialCheckedAt = time.Now().UTC().Format(time.RFC3339)
+					if credential.status == "valid" {
+						p.untis.Logout(school, credential.cookie)
+						_ = p.store.SaveLiveAccessResult(school, user.Username, live)
 						results <- result{user.Username, "valid"}
 						continue
 					}
-					var upstreamErr *untis.UpstreamError
-					if errors.As(loginErr, &upstreamErr) && upstreamErr.Code == -8504 {
+					if credential.status == "no_credential" {
+						_ = p.store.SaveLiveAccessResult(school, user.Username, live)
+						results <- result{user.Username, "skipped"}
+						continue
+					}
+					if credential.status == "bad_credentials" {
 						if _, clearErr := p.store.ClearUserCredential(user.Username); clearErr != nil {
 							results <- result{user.Username, "inconclusive"}
 							continue
 						}
 						p.sessions.DeleteUser(user.Username)
+						_ = p.store.SaveLiveAccessResult(school, user.Username, live)
 						results <- result{user.Username, "cleared"}
 						continue
 					}
+					_ = p.store.SaveLiveAccessResult(school, user.Username, live)
 					results <- result{user.Username, "inconclusive"}
 				}
 			}()
@@ -2268,9 +2265,14 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 			}
 			hasSharedSecret := secret != "" || (u.Method == "key" && u.Password != "")
 			hasPassword := password != "" || (u.Method == "password" && u.Password != "")
+			var liveAccess *store.LiveAccessResult
+			if live, found, liveErr := p.store.LiveAccessResult(school, u.Username); liveErr == nil && found {
+				liveAccess = &live
+			}
 			out = append(out, map[string]any{
 				"username":              u.Username,
 				"method":                u.Method,
+				"liveAccess":            liveAccess,
 				"personId":              u.PersonID,
 				"personType":            u.PersonType,
 				"classId":               u.ClassID,

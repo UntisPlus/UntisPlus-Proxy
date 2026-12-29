@@ -624,7 +624,7 @@ input:not([type=checkbox]):not([type=radio]),select{min-height:38px}.help-icon{w
 
         <div class="grid two">
           <div class="panel">
-            <div class="panel-header"><div><h3>Users</h3><p class="desc">Users appear after they have signed in. Observed Untis access distinguishes permission limits from rejected logins; rooms and teachers are unverified.</p></div><div class="row"><button class="secondary mini" onclick="repairIncompleteAccounts()">Repair incomplete accounts</button><button class="secondary mini" onclick="clearDeadLogins()">Clear dead logins</button><button class="secondary mini" onclick="loadUsers()">Refresh</button></div></div>
+            <div class="panel-header"><div><h3>Users</h3><p class="desc">Users appear after they have signed in. Live access checks replay each saved credential and observe personal, shared class, room and teacher timetable access at its Untis school.</p></div><div class="row"><button class="secondary mini" onclick="runLiveAccessChecks()">Run live access checks</button><button class="secondary mini" onclick="repairUpstreamIdentity()">Verify upstream identity</button><button class="secondary mini" onclick="repairIncompleteAccounts()">Repair incomplete accounts</button><button class="secondary mini" onclick="clearDeadLogins()">Clear dead logins</button><button class="secondary mini" onclick="loadUsers()">Refresh</button></div></div>
             <div class="row mb">
               <input id="uName" placeholder="username to promote as admin" style="min-width:14rem; flex:1">
               <button onclick="addUser()">Promote/add admin</button>
@@ -638,12 +638,12 @@ input:not([type=checkbox]):not([type=radio]),select{min-height:38px}.help-icon{w
         <h2 class="section-title">Account warnings</h2>
         <p class="section-sub">Review accounts whose saved registration details need attention. A successful login alone does not always give the proxy enough information to fetch timetables later.</p>
         <div class="panel">
-          <div class="panel-header"><div><h3>Accounts to review</h3><p class="desc">Checks saved credentials, school, person identity and student class details. These checks do not contact upstream or confirm that a saved credential is still valid. Refresh after the person completes app setup.</p></div><button class="secondary mini" onclick="refreshAccountWarnings()">Refresh saved details</button></div>
+          <div class="panel-header"><div><h3>Accounts to review</h3><p class="desc">Checks saved credentials, school, person identity and student class details. Use Run live access checks on the People tab to test saved credentials and Untis views against upstream. Refresh after the person completes app setup.</p></div><div class="row"><button class="secondary mini" onclick="runLiveAccessChecks()">Run live access checks</button><button class="secondary mini" onclick="repairUpstreamIdentity()">Verify upstream identity</button><button class="secondary mini" onclick="refreshAccountWarnings()">Refresh saved details</button></div></div>
           <label class="field mb">Find an account<input id="accountWarningSearch" type="search" placeholder="Username, name or school" oninput="renderAccountWarnings()"></label>
           <p id="accountWarningSummary" role="status" aria-live="polite" class="small muted">Loading accounts…</p>
           <div class="table-wrap"><table><thead><tr><th>Account</th><th>What needs attention</th><th>What to do next</th></tr></thead><tbody id="accountWarningRows"></tbody></table></div>
         </div>
-        <div class="panel mt"><div class="panel-header"><div><h3>Authentication methods — all accounts</h3><p class="desc">Shows whether this proxy has a saved token/shared secret, a saved upstream password, both, or neither. Token here means the reusable app shared secret, not a one-time authenticator code. Stored does not mean recently tested.</p></div></div><div class="table-wrap"><table><thead><tr><th>Account</th><th>School</th><th>Linked people</th><th>Saved authentication</th><th>Background fetching</th></tr></thead><tbody id="accountAuthenticationRows"></tbody></table></div></div>
+        <div class="panel mt"><div class="panel-header"><div><h3>Authentication methods — all accounts</h3><p class="desc">Shows whether this proxy has a saved token/shared secret, a saved upstream password, both, or neither, plus the result of the most recent live credential check. Token here means the reusable app shared secret, not a one-time authenticator code.</p></div></div><div class="table-wrap"><table><thead><tr><th>Account</th><th>School</th><th>Linked people</th><th>Saved authentication</th><th>Background fetching</th></tr></thead><tbody id="accountAuthenticationRows"></tbody></table></div></div>
         <div class="panel mt"><div class="panel-header"><div><h3>App sign-in and background fetching</h3><p class="desc">An app can keep the shared secret on the device and send only a one-time code. That supports app sign-in and live timetable reads. Background fetching needs a reusable credential saved on this server.</p></div></div><p class="small">Set up a saved credential only if the account needs background features. Use an enrolment flow that explicitly sends a reusable credential to this proxy. Keep passwords, authenticator codes and shared secrets out of support messages.</p><p class="small">A missing class or unclear person type may be normal for a parent or an account without a linked school person. Review upstream identity before changing its permissions.</p></div>
       </section>
 
@@ -1578,10 +1578,29 @@ function accountClasses(u){
  const classes=u.classes||(u.classId||u.className?[{id:u.classId,name:u.className}]:[]);
  return classes.length?classes.map(c=>esc(c.name||('Class '+c.id))).join(', '):'N/A';
 }
+function fmtCheckedAt(s){
+ if(!s)return '';
+ try{return new Date(s).toLocaleString();}catch(e){return String(s);}
+}
+function liveStatusText(s){
+ const m={observed_nonempty:'lessons found',empty_in_window:'allowed (no lessons in 7-day window)',upstream_access_denied:'denied by Untis (school/account permission)',upstream_auth_failed:'login rejected by Untis',upstream_unavailable:'Untis unavailable',upstream_rejected:'upstream rejected',invalid_upstream_response:'invalid upstream response',identity_unavailable:'identity unavailable',no_credential:'no reusable credential',no_element_known:'no room/teacher ID known',inconclusive:'not conclusive',not_checked_since_restart:'not checked since restart'};
+ return m[s]||(s||'not checked').replaceAll('_',' ');
+}
 function upstreamAccessLabel(u){
- const a=u.upstreamAccess||{}, own=a.ownTimetable||'not checked', pool=a.classPoll||'not applicable';
+ const a=u.upstreamAccess||{}, live=u.liveAccess||{};
+ const own=live.personalStatus||a.ownTimetable||'not checked', pool=a.classPoll||'not applicable';
  const shared=pool==='upstream_access_denied'?'denied by Untis (school/account permission)':pool==='upstream_auth_failed'?'login rejected by Untis':pool.replaceAll('_',' ');
- return 'Observed Untis access · personal timetable: '+own.replaceAll('_',' ')+' · shared class: '+shared+' · rooms/teachers: not checked';
+ return 'Observed Untis access · personal timetable: '+liveStatusText(own)+' · shared class: '+liveStatusText(shared)+
+   ' · rooms: '+liveStatusText(live.roomsStatus||'not checked')+' · teachers: '+liveStatusText(live.teachersStatus||'not checked')+
+   (live.viewsCheckedAt?' · checked '+fmtCheckedAt(live.viewsCheckedAt):'');
+}
+function credentialLiveLabel(u){
+ const l=u.liveAccess||{}, when=l.credentialCheckedAt?(' ('+fmtCheckedAt(l.credentialCheckedAt)+')'):'';
+ if(l.credentialStatus==='valid')return 'Live check: valid'+when;
+ if(l.credentialStatus==='bad_credentials')return 'Live check: rejected by Untis'+when;
+ if(l.credentialStatus==='inconclusive')return 'Live check: inconclusive'+when;
+ if(l.credentialStatus==='no_credential')return 'No reusable credential';
+ return u.replayable===true?'Credential enrolled — not live tested':u.replayable===false?'Unavailable':'Not checked';
 }
 function accountRegistrationWarnings(u){
  const issues=[];
@@ -1597,9 +1616,9 @@ function renderAccountWarnings(){
  const count=$('accountWarningCount');if(count)count.textContent=String(flagged.length);
  const search=($('accountWarningSearch')?.value||'').trim().toLowerCase();
  const rows=flagged.filter(({user:u})=>[u.username,u.displayName,u.school].join(' ').toLowerCase().includes(search));
- const summary=$('accountWarningSummary');if(summary)summary.textContent=flagged.length?(flagged.length+' of '+users.length+' accounts need review. Showing '+rows.length+'. Based on saved details; upstream credentials have not been tested here.'):'No registration warnings in saved details. Saved credentials have not been tested against upstream here.';
+ const summary=$('accountWarningSummary');if(summary)summary.textContent=flagged.length?(flagged.length+' of '+users.length+' accounts need review. Showing '+rows.length+'. Based on saved details; run live access checks to test credentials and Untis views against upstream.'):'No registration warnings in saved details. Run live access checks to test saved credentials against upstream.';
  const methods=$('accountAuthenticationRows');
- if(methods)methods.innerHTML=users.filter(u=>[u.username,u.displayName,u.school].join(' ').toLowerCase().includes(search)).map(u=>'<tr><td><strong>'+esc(u.username)+'</strong><div class="small muted">'+esc(u.displayName||'')+'</div></td><td>'+esc(u.school||'Not recorded')+'</td><td>'+esc(accountTypeLabel(u))+((u.accountLinks?.persons||[]).length?'<ul class="list-plain">'+u.accountLinks.persons.map(p=>'<li>'+esc(p.displayName||('Person '+p.id))+'</li>').join('')+'</ul>':'')+'</td><td>'+esc(accountAuthenticationLabel(u))+'</td><td>'+esc(u.replayable===true?'Credential enrolled — not live tested':u.replayable===false?'Unavailable':'Not checked')+'</td></tr>').join('')||'<tr><td colspan="5" class="empty">No accounts match.</td></tr>';
+ if(methods)methods.innerHTML=users.filter(u=>[u.username,u.displayName,u.school].join(' ').toLowerCase().includes(search)).map(u=>'<tr><td><strong>'+esc(u.username)+'</strong><div class="small muted">'+esc(u.displayName||'')+'</div></td><td>'+esc(u.school||'Not recorded')+'</td><td>'+esc(accountTypeLabel(u))+((u.accountLinks?.persons||[]).length?'<ul class="list-plain">'+u.accountLinks.persons.map(p=>'<li>'+esc(p.displayName||('Person '+p.id))+'</li>').join('')+'</ul>':'')+'</td><td>'+esc(accountAuthenticationLabel(u))+'</td><td>'+esc(credentialLiveLabel(u))+'</td></tr>').join('')||'<tr><td colspan="5" class="empty">No accounts match.</td></tr>';
  const body=$('accountWarningRows');if(!body)return;
  body.innerHTML=rows.map(({user:u,issues})=>'<tr><td><strong>'+esc(u.username)+'</strong><div class="small muted">'+esc(u.displayName||'')+'</div><div class="small muted">'+esc(u.school||'School not recorded')+'</div><div class="small muted">Last seen: '+esc(fmtTime(u.lastSeen)||'Not recorded')+'</div></td><td>'+issues.map(i=>'<p class="small warn">'+esc(i.title)+'</p>').join('')+'</td><td>'+issues.map(i=>'<p class="small"><strong>'+esc(i.title)+':</strong> '+esc(i.next)+'</p>').join('')+'</td></tr>').join('')||'<tr><td colspan="3" class="empty">'+(flagged.length?'No warnings match your search.':'No accounts currently need registration review.')+'</td></tr>';
 }
@@ -1662,6 +1681,28 @@ async function repairIncompleteAccounts(){
   const d=await api('POST','users/repair-incomplete');
   log('repaired '+(d.count||0)+' incomplete account(s): '+(d.repaired||[]).join(', '));
   await loadUsers(); await renderCards();
+}
+async function runLiveAccessChecks(){
+ if(!confirm('Live-check saved credentials, personal timetables, and room/teacher access at each account\'s Untis school?\n\nThis contacts upstream for accounts with a saved credential and records the observed results on the dashboard.'))return;
+ const button=[...document.querySelectorAll('button')].find(b=>b.getAttribute('onclick')==='runLiveAccessChecks()');
+ if(button)button.disabled=true;
+ try{
+   const d=await api('POST','users/check-access',{});
+   log('live access check: '+(d.checked||0)+' checked, '+(d.valid||0)+' valid, '+(d.rejected||0)+' rejected, '+(d.inconclusive||0)+' inconclusive, '+(d.skipped||0)+' skipped');
+   await loadUsers(); await renderCards();
+ }catch(e){ log('live access check failed: '+e.message); }
+ finally{ if(button)button.disabled=false; }
+}
+async function repairUpstreamIdentity(){
+ if(!confirm('Refresh person ID, account type, class and linked children from a live upstream login for every account?\n\nOnly positive upstream facts replace missing or stale saved identity. Failed logins and permissions are left alone.'))return;
+ const button=[...document.querySelectorAll('button')].find(b=>b.getAttribute('onclick')==='repairUpstreamIdentity()');
+ if(button)button.disabled=true;
+ try{
+   const d=await api('POST','users/repair-identity',{});
+   log('identity refresh: '+(d.checked||0)+' checked, '+(d.updated||0)+' updated, '+(d.loginRejected||0)+' login rejected, '+(d.inconclusive||0)+' inconclusive');
+   await loadUsers(); await renderCards();
+ }catch(e){ log('identity refresh failed: '+e.message); }
+ finally{ if(button)button.disabled=false; }
 }
 async function clearDeadLogins(){
   const withCredentials=(allUsers||[]).filter(u=>u.hasSharedSecret===true||u.hasPassword===true||u.replayable===true);
