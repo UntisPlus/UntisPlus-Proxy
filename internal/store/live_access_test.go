@@ -37,3 +37,29 @@ func TestLiveAccessResultRoundTrip(t *testing.T) {
 		t.Fatalf("live access leaked across schools: %+v %v %v", other, found, err)
 	}
 }
+
+func TestAccountReviewRoundTrip(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "review.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, found, err := st.AccountReview("testschool", "generic"); err != nil || found {
+		t.Fatalf("unexpected initial review: found=%v err=%v", found, err)
+	}
+	want := AccountReview{Note: "No school person upstream", ReviewedAt: "2026-12-29T21:00:00Z"}
+	if err := st.SaveAccountReview("testschool", "Generic", want); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := st.AccountReview("testschool", "generic")
+	if err != nil || !found || got != want {
+		t.Fatalf("review round trip = (%+v, %v, %v), want %+v", got, found, err, want)
+	}
+	if err := st.ClearAccountReview("testschool", "generic"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := st.AccountReview("testschool", "generic"); found {
+		t.Fatal("review was not cleared")
+	}
+}

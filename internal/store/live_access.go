@@ -37,3 +37,34 @@ func (s *Store) SaveLiveAccessResult(school, user string, result LiveAccessResul
 	}
 	return s.SetSetting(controlKey("live-access", school, norm(user)), string(encoded))
 }
+
+// AccountReview records that an administrator checked an account's saved
+// registration warning against upstream and decided to keep the account as-is.
+type AccountReview struct {
+	Note       string `json:"note"`
+	ReviewedAt string `json:"reviewedAt"`
+}
+
+func (s *Store) AccountReview(school, user string) (AccountReview, bool, error) {
+	var out AccountReview
+	raw, found, err := s.GetSetting(controlKey("account-review", school, norm(user)))
+	if err != nil || !found {
+		return out, found, err
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return AccountReview{}, false, err
+	}
+	return out, true, nil
+}
+
+func (s *Store) SaveAccountReview(school, user string, review AccountReview) error {
+	encoded, err := json.Marshal(review)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(controlKey("account-review", school, norm(user)), string(encoded))
+}
+
+func (s *Store) ClearAccountReview(school, user string) error {
+	return s.DeleteSetting(controlKey("account-review", school, norm(user)))
+}

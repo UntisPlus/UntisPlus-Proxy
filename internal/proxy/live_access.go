@@ -313,6 +313,54 @@ func (p *Proxy) runLiveAccessChecks(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// POST /admin/users/review acknowledges registration warnings for accounts whose
+// upstream setup an administrator has checked; clear-review reopens them.
+func (p *Proxy) adminAccountReview(w http.ResponseWriter, r *http.Request, save bool) {
+	var req struct {
+		Users []string `json:"users"`
+		Note  string   `json:"note"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	selected := map[string]bool{}
+	for _, name := range req.Users {
+		if name != "" {
+			selected[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+	}
+	users, err := p.store.ListUsers()
+	if err != nil {
+		p.writeJSON(w, map[string]any{"error": "store error"})
+		return
+	}
+	note := strings.TrimSpace(req.Note)
+	if save && note == "" {
+		note = "Checked upstream; account kept as-is"
+	}
+	count := 0
+	for _, u := range users {
+		if len(selected) > 0 && !selected[strings.ToLower(u.Username)] {
+			continue
+		}
+		school := p.userSchool(u, p.opts.School)
+		if save {
+			if e := p.store.SaveAccountReview(school, u.Username, store.AccountReview{Note: note, ReviewedAt: time.Now().UTC().Format(time.RFC3339)}); e != nil {
+				p.writeJSON(w, map[string]any{"error": "store error"})
+				return
+			}
+		} else {
+			if e := p.store.ClearAccountReview(school, u.Username); e != nil {
+				p.writeJSON(w, map[string]any{"error": "store error"})
+				return
+			}
+		}
+		count++
+	}
+	p.audit(r, p.opts.School, "user.review", "", strconv.Itoa(count)+" "+note)
+	p.writeJSON(w, map[string]any{"count": count, "note": note})
+}
+
 // POST /admin/users/repair-identity refreshes saved person, type, class and
 // linked-person metadata from a live upstream login. Positive upstream facts
 // replace missing or stale values; a failed login leaves the account alone.
@@ -369,6 +417,9 @@ func (p *Proxy) repairUpstreamIdentity(w http.ResponseWriter, r *http.Request) {
 		p.preserveUserIdentity(&next)
 		guardian := isGuardianInfo(info)
 		changed := false
+		// WebUntis uses -1/0 for "no school person" on generic or degraded
+		// logins. A non-positive ID is never a real identity and must not be
+		// persisted as a linked person.
 		if info.PersonID > 0 && next.PersonID != info.PersonID {
 			next.PersonID = info.PersonID
 			changed = true
@@ -395,9 +446,19 @@ func (p *Proxy) repairUpstreamIdentity(w http.ResponseWriter, r *http.Request) {
 			next.Email = info.Email
 			changed = true
 		}
+		persons := make([]untis.LinkedPerson, 0, len(info.LinkedPersons))
+		for _, person := range info.LinkedPersons {
+			if person.ID > 0 {
+				persons = append(persons, person)
+			}
+		}
 		if info.LinkedPersons != nil {
-			if links, e := json.Marshal(info.LinkedPersons); e == nil {
-				if e := p.store.SaveAccountLinks(school, u.Username, info.PersonID, links); e == nil {
+			activeID := info.PersonID
+			if activeID < 0 {
+				activeID = 0
+			}
+			if links, e := json.Marshal(persons); e == nil {
+				if e := p.store.SaveAccountLinks(school, u.Username, activeID, links); e == nil {
 					changed = true
 				}
 			}

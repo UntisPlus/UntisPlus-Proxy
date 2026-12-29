@@ -158,3 +158,48 @@ func TestLiveAccessReportsDenialsAndRejections(t *testing.T) {
 		t.Fatalf("expected bad_credentials live status, got %+v %v %v", live, found, err)
 	}
 }
+
+func TestRepairIdentityDropsNonPositivePersonAndReviewClearsWarnings(t *testing.T) {
+	f := &fakeUpstream{
+		restBody: `{"data":{"klasseId":-1,"loginServiceConfig":{"user":{"personId":-1,"persons":[{"id":-1,"type":16,"displayName":""}]}}}}`,
+	}
+	p, st := newFakeProxyUpstream(t, f)
+	if err := st.SetAdmin("bob", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertUser(&store.User{
+		Username: "generic", School: "testschool", Method: "key", Password: liveTestSecret,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveAccountLinks("testschool", "generic", -1, []byte(`[{"id":-1,"type":16}]`)); err != nil {
+		t.Fatal(err)
+	}
+	rec := adminRequest(t, p, "bob", http.MethodPost, "/admin/users/repair-identity", `{"users":["generic"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("repair-identity status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	u, err := st.GetUser("generic")
+	if err != nil || u == nil || u.PersonID != 0 {
+		t.Fatalf("negative person id should not be persisted: %+v %v", u, err)
+	}
+	links, err := st.AccountLinks("testschool", "generic")
+	if err != nil || links.ActivePersonID < 0 || len(links.Persons) != 0 {
+		t.Fatalf("non-positive linked persons not pruned: %+v %v", links, err)
+	}
+	rec = adminRequest(t, p, "bob", http.MethodPost, "/admin/users/review", `{"users":["generic"],"note":"No school person upstream"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("review status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	review, found, err := st.AccountReview("testschool", "generic")
+	if err != nil || !found || review.Note != "No school person upstream" {
+		t.Fatalf("review not persisted: %+v %v %v", review, found, err)
+	}
+	rec = adminRequest(t, p, "bob", http.MethodPost, "/admin/users/clear-review", `{"users":["generic"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear-review status = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if _, found, _ := st.AccountReview("testschool", "generic"); found {
+		t.Fatal("review was not cleared")
+	}
+}

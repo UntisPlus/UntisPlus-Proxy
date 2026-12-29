@@ -1515,6 +1515,12 @@ func (s *Store) GetSetting(key string) (string, bool, error) {
 	return (accessReader{s.db}).GetSetting(key)
 }
 
+// DeleteSetting removes a stored blob.
+func (s *Store) DeleteSetting(key string) error {
+	_, err := s.db.Exec(`DELETE FROM settings WHERE key=?`, key)
+	return err
+}
+
 func (r accessReader) GetSetting(key string) (string, bool, error) {
 	var v string
 	err := r.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v)

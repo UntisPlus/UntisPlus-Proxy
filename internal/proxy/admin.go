@@ -2060,6 +2060,10 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 		p.repairUpstreamIdentity(w, r)
 		return
 	}
+	if r.Method == http.MethodPost && len(parts) == 1 && (parts[0] == "review" || parts[0] == "clear-review") {
+		p.adminAccountReview(w, r, parts[0] == "review")
+		return
+	}
 
 	// POST /admin/users/clear-dead-logins verifies saved credentials against
 	// each account's own school. Only a definitive upstream bad-credentials
@@ -2269,10 +2273,15 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 			if live, found, liveErr := p.store.LiveAccessResult(school, u.Username); liveErr == nil && found {
 				liveAccess = &live
 			}
+			var review *store.AccountReview
+			if note, found, reviewErr := p.store.AccountReview(school, u.Username); reviewErr == nil && found {
+				review = &note
+			}
 			out = append(out, map[string]any{
 				"username":              u.Username,
 				"method":                u.Method,
 				"liveAccess":            liveAccess,
+				"review":                review,
 				"personId":              u.PersonID,
 				"personType":            u.PersonType,
 				"classId":               u.ClassID,

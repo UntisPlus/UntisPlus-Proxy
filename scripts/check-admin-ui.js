@@ -264,6 +264,11 @@ must(defaultSchool()==='schuldorf', 'defaultSchool() is not the running school')
   must(!upstreamAccessLabel({}).includes('not checked · rooms/teachers: not checked'),'old combined rooms/teachers label still present');
   allUsers=[{username:'live',replayable:true}];renderAccountWarnings();
   must($('accountAuthenticationRows').innerHTML.includes('Credential enrolled — not live tested'),'authentication table lost credential status');
+  const unreviewed={username:'generic',school:'schuldorf',personId:0,personType:1,classId:0,replayable:true};
+  must(accountRegistrationWarnings(unreviewed).length>0,'generic account warning missing before review');
+  must(accountRegistrationWarnings({...unreviewed,review:{note:'Checked upstream; no school person'}}).length===0,'reviewed account still flagged');
+  allUsers=[unreviewed];renderAccountWarnings();
+  must($('accountWarningRows').innerHTML.includes('Mark reviewed'),'mark-reviewed action missing');
 
   // Every supported capability appears exactly once in the individual editor.
   const keys=permissionSections.flatMap(([,items])=>items.map(([key])=>key));
