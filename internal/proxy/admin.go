@@ -10,10 +10,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"untis-proxy/internal/access"
 	"untis-proxy/internal/store"
+	"untis-proxy/internal/untis"
 )
 
 // adminDashboardHTML is the embedded single-page admin UI served at /admin.
@@ -2051,6 +2053,100 @@ type accountClass struct {
 }
 
 func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []string) {
+	// POST /admin/users/clear-dead-logins verifies saved credentials against
+	// each account's own school. Only a definitive upstream bad-credentials
+	// response clears credentials and proxy sessions; transient failures remain
+	// untouched. Account identity, permissions and user data are preserved.
+	if r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "clear-dead-logins" {
+		users, err := p.store.ListUsers()
+		if err != nil {
+			p.writeJSON(w, map[string]any{"error": "store error"})
+			return
+		}
+		type result struct {
+			username string
+			status   string
+		}
+		jobs := make(chan *store.User)
+		results := make(chan result, len(users))
+		var workers sync.WaitGroup
+		for i := 0; i < 3; i++ {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				for user := range jobs {
+					secret, password, credErr := p.store.GetCredential(user.Username)
+					if credErr != nil {
+						results <- result{user.Username, "inconclusive"}
+						continue
+					}
+					if user.Method == "key" && secret == "" {
+						secret = user.Password
+					}
+					if user.Method == "password" && password == "" {
+						password = user.Password
+					}
+					school := p.userSchool(user, p.opts.School)
+					var cookie string
+					if school == "" || (user.Method == "key" && secret == "") || (user.Method == "password" && password == "") || (user.Method != "key" && user.Method != "password") {
+						results <- result{user.Username, "skipped"}
+						continue
+					}
+					var loginErr error
+					if user.Method == "key" {
+						cookie, _, loginErr = p.untis.KeyLogin(school, user.Username, untis.TOTP(secret), time.Now().UnixMilli(), nil)
+					} else {
+						cookie, _, loginErr = p.untis.PasswordLogin(school, user.Username, password, "UntisPlus dead-login check")
+					}
+					if loginErr == nil && cookie != "" {
+						p.untis.Logout(school, cookie)
+						results <- result{user.Username, "valid"}
+						continue
+					}
+					var upstreamErr *untis.UpstreamError
+					if errors.As(loginErr, &upstreamErr) && upstreamErr.Code == -8504 {
+						if _, clearErr := p.store.ClearUserCredential(user.Username); clearErr != nil {
+							results <- result{user.Username, "inconclusive"}
+							continue
+						}
+						p.sessions.DeleteUser(user.Username)
+						results <- result{user.Username, "cleared"}
+						continue
+					}
+					results <- result{user.Username, "inconclusive"}
+				}
+			}()
+		}
+		go func() {
+			for _, user := range users {
+				jobs <- user
+			}
+			close(jobs)
+			workers.Wait()
+			close(results)
+		}()
+		checked, cleared, skipped, inconclusive := 0, 0, 0, 0
+		clearedUsers := []string{}
+		for result := range results {
+			switch result.status {
+			case "valid":
+				checked++
+			case "cleared":
+				checked++
+				cleared++
+				clearedUsers = append(clearedUsers, result.username)
+			case "skipped":
+				skipped++
+			default:
+				inconclusive++
+			}
+		}
+		sort.Strings(clearedUsers)
+		p.audit(r, p.opts.School, "user.clear-dead-logins", "", strings.Join(clearedUsers, ","))
+		p.writeJSON(w, map[string]any{"checked": checked, "cleared": clearedUsers, "clearedCount": cleared, "skipped": skipped, "inconclusive": inconclusive})
+		return
+	}
+
 	// POST /admin/users/repair-incomplete removes only the stale class donation
 	// of accounts with no reusable credential, stopping ownerless pool polling.
 	// Permissions, group assignments and identity are preserved verbatim.

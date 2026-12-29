@@ -624,7 +624,7 @@ input:not([type=checkbox]):not([type=radio]),select{min-height:38px}.help-icon{w
 
         <div class="grid two">
           <div class="panel">
-            <div class="panel-header"><div><h3>Users</h3><p class="desc">Users appear after they have signed in. Proxy administrators can manage this dashboard.</p></div><div class="row"><button class="secondary mini" onclick="repairIncompleteAccounts()">Repair incomplete accounts</button><button class="secondary mini" onclick="loadUsers()">Refresh</button></div></div>
+            <div class="panel-header"><div><h3>Users</h3><p class="desc">Users appear after they have signed in. Proxy administrators can manage this dashboard.</p></div><div class="row"><button class="secondary mini" onclick="repairIncompleteAccounts()">Repair incomplete accounts</button><button class="secondary mini" onclick="clearDeadLogins()">Clear dead logins</button><button class="secondary mini" onclick="loadUsers()">Refresh</button></div></div>
             <div class="row mb">
               <input id="uName" placeholder="username to promote as admin" style="min-width:14rem; flex:1">
               <button onclick="addUser()">Promote/add admin</button>
@@ -1661,6 +1661,19 @@ async function repairIncompleteAccounts(){
   const d=await api('POST','users/repair-incomplete');
   log('repaired '+(d.count||0)+' incomplete account(s): '+(d.repaired||[]).join(', '));
   await loadUsers(); await renderCards();
+}
+async function clearDeadLogins(){
+  const withCredentials=(allUsers||[]).filter(u=>u.hasSharedSecret===true||u.hasPassword===true||u.replayable===true);
+  if(!withCredentials.length){ log('no saved credentials to check'); return; }
+  if(!confirm('Check saved credentials for '+withCredentials.length+' account(s) against their saved Untis school?\n\nOnly an explicit “bad credentials” response clears the saved credential and proxy sessions. Permissions, identity and other user data stay unchanged. Network errors and other inconclusive responses are left alone.')) return;
+  const button=[...document.querySelectorAll('button')].find(b=>b.getAttribute('onclick')==='clearDeadLogins()');
+  if(button)button.disabled=true;
+  try{
+    const d=await api('POST','users/clear-dead-logins');
+    log('dead-login check: '+(d.checked||0)+' checked, '+(d.clearedCount||0)+' cleared, '+(d.inconclusive||0)+' inconclusive, '+(d.skipped||0)+' skipped'+((d.cleared||[]).length?' — cleared: '+d.cleared.join(', '):''));
+    await loadUsers(); await renderCards();
+  }catch(e){ log('dead-login check failed: '+e.message); }
+  finally{ if(button)button.disabled=false; }
 }
 
 // ---------- schools / anonymous ----------
