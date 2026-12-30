@@ -1,11 +1,12 @@
 name: CI
 
 # The gate every change goes through. The release workflow calls this same file,
-# so a tag cannot publish an image that did not pass the tests.
+# so a dev or tag push cannot publish an image that did not pass the tests;
+# those pushes run this gate once via Release instead of duplicating it here.
 on:
   pull_request:
   push:
-    branches: [main, dev]
+    branches: [main]
   workflow_call:
 
 permissions:
@@ -59,22 +60,68 @@ jobs:
       - name: Analytics CLI comparison check
         run: python3 -B scripts/check-analytics-cli.py
 
-  race:
-    name: Race detector
+  # -race tests are single-threaded per package (no t.Parallel in this repo),
+  # so sharding both suites across separate runners turns serial work into
+  # parallel work without dropping or duplicating a single test.
+  race-shards:
+    name: Race shard (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: store 1/2
+            package: ./internal/store
+            shard: 0
+            shards: 2
+          - name: store 2/2
+            package: ./internal/store
+            shard: 1
+            shards: 2
+          - name: proxy 1/4
+            package: ./internal/proxy
+            shard: 0
+            shards: 4
+          - name: proxy 2/4
+            package: ./internal/proxy
+            shard: 1
+            shards: 4
+          - name: proxy 3/4
+            package: ./internal/proxy
+            shard: 2
+            shards: 4
+          - name: proxy 4/4
+            package: ./internal/proxy
+            shard: 3
+            shards: 4
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
 
-          # Race objects use different compiler flags. Separate the immutable
-          # cache keys so the faster ordinary job cannot occupy the race key.
-          cache-dependency-path: |
-            go.sum
-            .github/workflows/ci.yml
+      # Go's build cache is keyed by compiler flags, so race and ordinary
+      # objects coexist. Keep a dedicated, stable key so workflow edits do
+      # not invalidate the expensive race-compiled stdlib cache.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-race-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: go-race-${{ runner.os }}-
 
       - name: Test with -race
-        run: go test -vet=off -race -count=1 -timeout=30m ./internal/store ./internal/proxy
+        run: scripts/race-shard.sh ${{ matrix.package }} ${{ matrix.shard }} ${{ matrix.shards }}
+
+  # Keeps the "CI / Race detector" check name stable for branch protection and
+  # summarizes every shard behind a single required status check.
+  race:
+    name: Race detector
+    needs: race-shards
+    runs-on: ubuntu-latest
+    steps:
+      - name: All race shards passed
+        run: echo "All race detector shards passed."

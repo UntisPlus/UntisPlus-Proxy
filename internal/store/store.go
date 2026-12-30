@@ -1123,6 +1123,36 @@ func (s *Store) GetCredential(username string) (secret, password string, err err
 	return secret, password, err
 }
 
+// ClearUserCredential removes only reusable upstream credentials and proxy
+// sessions. Account identity, permissions, groups, tokens and other user data
+// remain intact so the user can sign in again without losing access grants.
+func (s *Store) ClearUserCredential(username string) (int64, error) {
+	username = norm(username)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	var n int64
+	for _, query := range []string{
+		`UPDATE users SET password='' WHERE username=?`,
+		`DELETE FROM secrets WHERE username=?`,
+		`DELETE FROM proxy_sessions WHERE username=?`,
+	} {
+		res, execErr := tx.Exec(query, username)
+		if execErr != nil {
+			_ = tx.Rollback()
+			return 0, execErr
+		}
+		count, _ := res.RowsAffected()
+		n += count
+	}
+	if err := tx.Commit(); err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+	return n, nil
+}
+
 // GetAccountPassword returns the stored account password for a user, or "".
 func (s *Store) GetAccountPassword(username string) (string, error) {
 	_, password, err := s.GetCredential(username)
@@ -1483,6 +1513,12 @@ func (s *Store) SetSetting(key, value string) error {
 // GetSetting reads a stored blob. The boolean reports whether the key exists.
 func (s *Store) GetSetting(key string) (string, bool, error) {
 	return (accessReader{s.db}).GetSetting(key)
+}
+
+// DeleteSetting removes a stored blob.
+func (s *Store) DeleteSetting(key string) error {
+	_, err := s.db.Exec(`DELETE FROM settings WHERE key=?`, key)
+	return err
 }
 
 func (r accessReader) GetSetting(key string) (string, bool, error) {
@@ -2438,6 +2474,10 @@ func (s *Store) upsertUser(u *User, login bool) error {
 		// WebUntis uses -1 for "no class"; never persist a negative class id.
 		u.ClassID = 0
 		u.ClassName = ""
+	}
+	if u.PersonID < 0 {
+		// WebUntis also reports -1 for "no school person" on generic accounts.
+		u.PersonID = 0
 	}
 	now := time.Now()
 	if u.CreatedAt.IsZero() {

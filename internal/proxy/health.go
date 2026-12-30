@@ -14,19 +14,20 @@ const healthPollStaleAfter = 10 * time.Minute
 
 // schoolHealth is the per-school view behind /healthz and /metrics.
 type schoolHealth struct {
-	School      string    `json:"school"`
-	Classes     int       `json:"classes"`
-	ScanScanned int       `json:"scanScanned"`
-	ScanStale   int       `json:"scanStale"`
-	ScanTarget  string    `json:"scanTarget"`
-	PollRuns    int64     `json:"pollRuns"`
-	PollChanges int64     `json:"pollChanges"`
-	PollFails   int64     `json:"pollFails"`
-	LastPoll    int64     `json:"lastPollAgoSec"`
-	LastPollOK  int64     `json:"lastSuccessfulPollAgoSec"`
-	Degraded    bool      `json:"degraded"`
-	Reasons     []string  `json:"reasons,omitempty"`
-	LastPollAt  time.Time `json:"-"`
+	School        string    `json:"school"`
+	Classes       int       `json:"classes"`
+	ScanScanned   int       `json:"scanScanned"`
+	ScanStale     int       `json:"scanStale"`
+	ScanTarget    string    `json:"scanTarget"`
+	PollRuns      int64     `json:"pollRuns"`
+	PollChanges   int64     `json:"pollChanges"`
+	PollFails     int64     `json:"pollFails"`
+	LastPoll      int64     `json:"lastPollAgoSec"`
+	LastPollOK    int64     `json:"lastSuccessfulPollAgoSec"`
+	Degraded      bool      `json:"degraded"`
+	AccessLimited bool      `json:"accessLimited"`
+	Reasons       []string  `json:"reasons,omitempty"`
+	LastPollAt    time.Time `json:"-"`
 	// LastOK is the last poll that actually read a timetable. Staleness is
 	// judged on this, not on the last attempt: a proxy whose polls all fail is
 	// still serving stale data, and that is exactly the state /healthz exists
@@ -35,10 +36,9 @@ type schoolHealth struct {
 }
 
 // health reports process liveness plus, per school, whether the change poller
-// and the recon enumeration are actually keeping up. A school with a non-empty
-// pool but no successful poll within healthPollStaleAfter is degraded, which is
-// the failure mode that is otherwise invisible: the process is up, the app still
-// works, but nobody notices the timetable went stale.
+// and the recon enumeration are actually keeping up. A confirmed access denial
+// for every currently pooled class is reported separately from a stale poll:
+// Untis can allow account login while denying class timetable access.
 func (p *Proxy) health() (all []schoolHealth, ok bool) {
 	ok = true
 	now := time.Now()
@@ -76,16 +76,39 @@ func (p *Proxy) health() (all []schoolHealth, ok bool) {
 			h.LastPollOK = int64(now.Sub(h.LastOK).Seconds())
 		}
 		if h.Classes > 0 {
-			switch {
-			case h.LastOK.IsZero():
-				h.Reasons = append(h.Reasons, "no class poll has ever succeeded")
-			case h.LastPollAt.After(h.LastOK):
-				// A poller that succeeded recently and has been failing since is
-				// already serving stale data; waiting out the staleness window
-				// would hide a school server that went down ten minutes ago.
-				h.Reasons = append(h.Reasons, "the most recent class poll failed")
-			case now.Sub(h.LastOK) > healthPollStaleAfter:
-				h.Reasons = append(h.Reasons, fmt.Sprintf("last successful class poll was %ds ago", h.LastPollOK))
+			allAccessOutcomesKnown := true
+			accessDenied := false
+			for _, class := range pool {
+				poll := st.classPoll(class.ID)
+				if poll.checkedAt.IsZero() || now.Sub(poll.checkedAt) > healthPollStaleAfter {
+					allAccessOutcomesKnown = false
+					break
+				}
+				switch poll.failure {
+				case "":
+				case pollAccessDenied:
+					accessDenied = true
+				default:
+					allAccessOutcomesKnown = false
+				}
+			}
+			if allAccessOutcomesKnown {
+				// Untis can allow account login and personal timetables while
+				// denying pooled class access. Report that as an access limitation,
+				// not a dead credential or a broken proxy.
+				h.AccessLimited = accessDenied
+			} else {
+				switch {
+				case h.LastOK.IsZero():
+					h.Reasons = append(h.Reasons, "no class poll has ever succeeded")
+				case h.LastPollAt.After(h.LastOK):
+					// A poller that succeeded recently and has been failing since is
+					// already serving stale data; waiting out the staleness window
+					// would hide a school server that went down ten minutes ago.
+					h.Reasons = append(h.Reasons, "the most recent class poll failed")
+				case now.Sub(h.LastOK) > healthPollStaleAfter:
+					h.Reasons = append(h.Reasons, fmt.Sprintf("last successful class poll was %ds ago", h.LastPollOK))
+				}
 			}
 			if h.ScanStale > 0 {
 				h.Reasons = append(h.Reasons, fmt.Sprintf("%d/%d classes not scanned through %s", h.ScanStale, h.Classes, h.ScanTarget))
@@ -102,9 +125,8 @@ func (p *Proxy) health() (all []schoolHealth, ok bool) {
 }
 
 // handleHealthz is the public liveness probe. It answers 200 while the proxy is
-// serving and every school with a non-empty pool is being polled, and 503 when a
-// school has gone stale — the same verdict the detailed endpoint gives, so it
-// works unchanged as a container healthcheck.
+// serving and every pool has a recent known outcome; schools whose recent polls
+// are explicitly denied by Untis are surfaced as access-limited, not degraded.
 //
 // It deliberately does not include the per-school view. That view names the
 // school and reports its class count, scan state and poll counters, which is a
@@ -113,7 +135,8 @@ func (p *Proxy) health() (all []schoolHealth, ok bool) {
 // the gated handler instead, where a bind address keeps them off the public one.
 //
 // What stays here is the verdict and the shape: whether the proxy is ok, how
-// many schools are being watched, and how many of them are behind. That is
+// many schools are being watched, how many are behind, and how many are access
+// limited. That is
 // enough for a healthcheck or a tunnel probe and says nothing about who or how
 // big. The reasons are not included either — some of them quote class counts.
 func (p *Proxy) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -124,17 +147,21 @@ func (p *Proxy) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusServiceUnavailable
 		status = "degraded"
 	}
-	degraded := 0
+	degraded, accessLimited := 0, 0
 	for _, s := range schools {
 		if s.Degraded {
 			degraded++
 		}
+		if s.AccessLimited {
+			accessLimited++
+		}
 	}
 	body, _ := json.Marshal(map[string]any{
-		"status":     status,
-		"uptime_sec": int64(time.Since(startedAt).Seconds()),
-		"schools":    len(schools),
-		"degraded":   degraded,
+		"status":         status,
+		"uptime_sec":     int64(time.Since(startedAt).Seconds()),
+		"schools":        len(schools),
+		"degraded":       degraded,
+		"access_limited": accessLimited,
 	})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -183,6 +210,8 @@ func (p *Proxy) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	for _, s := range schools {
 		add("untis_school_degraded", "1 when the school's polling or recon scan is behind.",
 			"gauge", boolToInt(s.Degraded), []string{"school", s.School})
+		add("untis_school_access_limited", "1 when current polls are denied by school/account permissions.",
+			"gauge", boolToInt(s.AccessLimited), []string{"school", s.School})
 		add("untis_pool_classes", "Pooled classes with a timetable owner.",
 			"gauge", s.Classes, []string{"school", s.School})
 		add("untis_recon_classes_scanned", "Pooled classes scanned through the target horizon.",

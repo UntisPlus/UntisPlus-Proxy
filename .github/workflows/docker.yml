@@ -1,11 +1,12 @@
 name: Docker
 
-# Build the image on every change without pushing it, so a broken Dockerfile or
-# .dockerignore fails the pull request instead of the release.
+# Build the image on pull requests and main pushes without pushing it, so a
+# broken Dockerfile or .dockerignore fails early. Dev and tag pushes are
+# verified and published by the Release workflow, so no duplicate build runs.
 on:
   pull_request:
   push:
-    branches: [main, dev]
+    branches: [main]
   workflow_dispatch:
     inputs:
       multiarch:

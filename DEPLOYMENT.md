@@ -440,23 +440,26 @@ it from the start of the school year.
 
 ```
 GET /status     # cheap liveness probe
-GET /healthz    # 200 while every school with pooled classes is being polled, else 503
+GET /healthz    # 200 when pools are current or access-limited; 503 for stale/failed polls
 ```
 
 `/healthz` answers 200 while the proxy is serving and every school with a
-non-empty pool is being polled, and 503 when one has gone stale. A poll that
-never reached the school server does not count, so a proxy that is up but serving
-stale timetables is reported as degraded instead of looking healthy — point your
-container healthcheck at `/healthz`, and use `/status` for liveness.
+non-empty pool has a recent known outcome, and 503 when a poll is stale or has a
+non-permission failure. A recent explicit Untis access denial is reported in
+`access_limited`: the account may still sign in and read its own timetable, but
+the school/account does not allow the pooled class view. Point your container
+healthcheck at `/healthz`, and use `/status` for liveness.
 
 What `/healthz` does **not** return is the per-school detail: school name, class
 count, scan progress, poll counters. That used to be public JSON, and anyone who
 could reach the hostname got the whole picture in one unauthenticated GET. The
 public probe now returns only the verdict and the shape — `status`, `uptime_sec`,
-how many schools are watched, how many are behind. The reasons are withheld too,
+how many schools are watched, how many are behind, and how many have a confirmed
+access limit. The reasons are withheld too,
 because some of them quote class counts.
 
-The full view is on the gated listener:
+The full view is on the gated listener. It includes an `accessLimited` flag per
+school, and Prometheus exposes the matching `untis_school_access_limited` gauge:
 
 ```sh
 docker run -p 127.0.0.1:9109:9109 ... \

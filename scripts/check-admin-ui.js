@@ -40,7 +40,7 @@ for (const legacy of ['<th>Boosted</th>', 'boosted — raw teacher-account forwa
     process.exit(1);
   }
 }
-for (const expected of ['Create permission groups', 'Default access by account type', 'Assign groups to people', 'simpleGroupTemplate', 'Advanced permission settings', 'Manage access', 'Clear data', 'Delete account', 'Repair incomplete accounts']) {
+for (const expected of ['Create permission groups', 'Default access by account type', 'Assign groups to people', 'simpleGroupTemplate', 'Advanced permission settings', 'Manage access', 'Clear data', 'Delete account', 'Repair incomplete accounts', 'Run live access checks', 'Verify upstream identity']) {
   if (html.indexOf(expected) < 0) {
     console.error('check-admin-ui: new permissions workflow is missing: ' + expected);
     process.exit(1);
@@ -257,6 +257,18 @@ must(defaultSchool()==='schuldorf', 'defaultSchool() is not the running school')
   $('accountWarningSearch').value='notfound';renderAccountWarnings();
   must($('accountWarningRows').innerHTML.includes('No warnings match'),'warning search did not filter accounts');
   $('accountWarningSearch').value='';
+  must(credentialLiveLabel({replayable:true})==='Credential enrolled — not live tested','untested credential label changed');
+  must(credentialLiveLabel({replayable:true,liveAccess:{credentialStatus:'valid'}}).startsWith('Live check: valid'),'live-valid credential not shown');
+  must(credentialLiveLabel({replayable:true,liveAccess:{credentialStatus:'bad_credentials'}}).includes('rejected'),'live-rejected credential not shown');
+  must(upstreamAccessLabel({upstreamAccess:{classPoll:'class timetable available'},liveAccess:{personalStatus:'observed_nonempty',roomsStatus:'upstream_access_denied',teachersStatus:'empty_in_window'}}).includes('rooms: denied by Untis'),'live room access not shown');
+  must(!upstreamAccessLabel({}).includes('not checked · rooms/teachers: not checked'),'old combined rooms/teachers label still present');
+  allUsers=[{username:'live',replayable:true}];renderAccountWarnings();
+  must($('accountAuthenticationRows').innerHTML.includes('Credential enrolled — not live tested'),'authentication table lost credential status');
+  const unreviewed={username:'generic',school:'schuldorf',personId:0,personType:1,classId:0,replayable:true};
+  must(accountRegistrationWarnings(unreviewed).length>0,'generic account warning missing before review');
+  must(accountRegistrationWarnings({...unreviewed,review:{note:'Checked upstream; no school person'}}).length===0,'reviewed account still flagged');
+  allUsers=[unreviewed];renderAccountWarnings();
+  must($('accountWarningRows').innerHTML.includes('Mark reviewed'),'mark-reviewed action missing');
 
   // Every supported capability appears exactly once in the individual editor.
   const keys=permissionSections.flatMap(([,items])=>items.map(([key])=>key));

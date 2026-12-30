@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"untis-proxy/internal/access"
@@ -2051,6 +2052,102 @@ type accountClass struct {
 }
 
 func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []string) {
+	if r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "check-access" {
+		p.runLiveAccessChecks(w, r)
+		return
+	}
+	if r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "repair-identity" {
+		p.repairUpstreamIdentity(w, r)
+		return
+	}
+	if r.Method == http.MethodPost && len(parts) == 1 && (parts[0] == "review" || parts[0] == "clear-review") {
+		p.adminAccountReview(w, r, parts[0] == "review")
+		return
+	}
+
+	// POST /admin/users/clear-dead-logins verifies saved credentials against
+	// each account's own school. Only a definitive upstream bad-credentials
+	// response clears credentials and proxy sessions; transient failures remain
+	// untouched. Account identity, permissions and user data are preserved.
+	if r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "clear-dead-logins" {
+		users, err := p.store.ListUsers()
+		if err != nil {
+			p.writeJSON(w, map[string]any{"error": "store error"})
+			return
+		}
+		type result struct {
+			username string
+			status   string
+		}
+		jobs := make(chan *store.User)
+		results := make(chan result, len(users))
+		var workers sync.WaitGroup
+		for i := 0; i < 3; i++ {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				for user := range jobs {
+					school := p.userSchool(user, p.opts.School)
+					credential := p.liveLogin(user)
+					live, _, _ := p.store.LiveAccessResult(school, user.Username)
+					live.CredentialStatus = credential.status
+					live.CredentialCheckedAt = time.Now().UTC().Format(time.RFC3339)
+					if credential.status == "valid" {
+						p.untis.Logout(school, credential.cookie)
+						_ = p.store.SaveLiveAccessResult(school, user.Username, live)
+						results <- result{user.Username, "valid"}
+						continue
+					}
+					if credential.status == "no_credential" {
+						_ = p.store.SaveLiveAccessResult(school, user.Username, live)
+						results <- result{user.Username, "skipped"}
+						continue
+					}
+					if credential.status == "bad_credentials" {
+						if _, clearErr := p.store.ClearUserCredential(user.Username); clearErr != nil {
+							results <- result{user.Username, "inconclusive"}
+							continue
+						}
+						p.sessions.DeleteUser(user.Username)
+						_ = p.store.SaveLiveAccessResult(school, user.Username, live)
+						results <- result{user.Username, "cleared"}
+						continue
+					}
+					_ = p.store.SaveLiveAccessResult(school, user.Username, live)
+					results <- result{user.Username, "inconclusive"}
+				}
+			}()
+		}
+		go func() {
+			for _, user := range users {
+				jobs <- user
+			}
+			close(jobs)
+			workers.Wait()
+			close(results)
+		}()
+		checked, cleared, skipped, inconclusive := 0, 0, 0, 0
+		clearedUsers := []string{}
+		for result := range results {
+			switch result.status {
+			case "valid":
+				checked++
+			case "cleared":
+				checked++
+				cleared++
+				clearedUsers = append(clearedUsers, result.username)
+			case "skipped":
+				skipped++
+			default:
+				inconclusive++
+			}
+		}
+		sort.Strings(clearedUsers)
+		p.audit(r, p.opts.School, "user.clear-dead-logins", "", strings.Join(clearedUsers, ","))
+		p.writeJSON(w, map[string]any{"checked": checked, "cleared": clearedUsers, "clearedCount": cleared, "skipped": skipped, "inconclusive": inconclusive})
+		return
+	}
+
 	// POST /admin/users/repair-incomplete removes only the stale class donation
 	// of accounts with no reusable credential, stopping ownerless pool polling.
 	// Permissions, group assignments and identity are preserved verbatim.
@@ -2121,6 +2218,30 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 			school := p.userSchool(u, p.opts.School)
 			links, _ := p.store.AccountLinks(school, u.Username)
 			role := p.store.LoginRoleForSchool(school, u.PersonType, links.Guardian)
+			upstreamAccess := map[string]any{
+				"ownTimetable": "not checked",
+				"classPoll":    "not applicable",
+				"otherViews":   "not checked",
+			}
+			if raw, found, probeErr := p.store.CompatibilityResult(school, u.Username); probeErr == nil && found {
+				var probe compatibilityProbe
+				if json.Unmarshal(raw, &probe) == nil && probe.Status != "" {
+					upstreamAccess["ownTimetable"] = probe.Status
+					upstreamAccess["ownTimetableAt"] = probe.CheckedAt
+					upstreamAccess["ownTimetablePeriods"] = probe.PeriodCount
+				}
+			}
+			if u.PersonType == 5 && u.ClassID > 0 {
+				poll := p.stateFor(school).classPoll(u.ClassID)
+				switch {
+				case poll.checkedAt.IsZero():
+					upstreamAccess["classPoll"] = "not checked since restart"
+				case poll.failure == "":
+					upstreamAccess["classPoll"] = "class timetable available"
+				default:
+					upstreamAccess["classPoll"] = string(poll.failure)
+				}
+			}
 			classes := []accountClass{}
 			if role == "parent" {
 				seen := map[accountClass]bool{}
@@ -2148,15 +2269,26 @@ func (p *Proxy) adminUsers(w http.ResponseWriter, r *http.Request, parts []strin
 			}
 			hasSharedSecret := secret != "" || (u.Method == "key" && u.Password != "")
 			hasPassword := password != "" || (u.Method == "password" && u.Password != "")
+			var liveAccess *store.LiveAccessResult
+			if live, found, liveErr := p.store.LiveAccessResult(school, u.Username); liveErr == nil && found {
+				liveAccess = &live
+			}
+			var review *store.AccountReview
+			if note, found, reviewErr := p.store.AccountReview(school, u.Username); reviewErr == nil && found {
+				review = &note
+			}
 			out = append(out, map[string]any{
 				"username":              u.Username,
 				"method":                u.Method,
+				"liveAccess":            liveAccess,
+				"review":                review,
 				"personId":              u.PersonID,
 				"personType":            u.PersonType,
 				"classId":               u.ClassID,
 				"className":             u.ClassName,
 				"classes":               classes,
 				"accountType":           role,
+				"upstreamAccess":        upstreamAccess,
 				"school":                u.School,
 				"admin":                 u.Admin,
 				"displayName":           u.DisplayName,

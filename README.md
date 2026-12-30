@@ -530,7 +530,7 @@ use to distinguish a successful empty result from a failed refresh.
 
 ```
 GET /status      # cheap liveness probe
-GET /healthz     # 200 while every school with pooled classes is being polled, else 503
+GET /healthz     # 200 when pools are current or access-limited; 503 for stale/failed polls
 GET /me          # the signed-in user's effective permission level
 ```
 
@@ -550,16 +550,17 @@ It serves `/metrics` and the detailed `/healthz`, and nothing else.
 
 `/healthz` is on the public handler because a healthcheck needs it, but it
 returns only the verdict and the shape — `status`, `uptime_sec`, how many schools
-are watched, how many are behind. The per-school detail it used to return
+are watched, how many are behind, and how many have a confirmed Untis access
+limit. The per-school detail it used to return
 (school name, class count, scan progress, poll counters) was public JSON, and the
 reason strings quote class counts, so both moved to the gated listener along with
 `/metrics`. `/status` names no school and stays as it is.
 
 `/healthz` reports per school the pooled class count, how far the recon scan has
 covered through the target horizon, poll counters, and how long ago the last
-**successful** class poll was. A poll that never reached the school server does
-not count, so a proxy that is up but serving stale timetables is reported as
-degraded rather than looking healthy.
+**successful** class poll was. A recent explicit access denial is reported as
+`accessLimited`; it means the school/account cannot read a pooled class and does
+not by itself mean the login is dead. Other failed or stale polls remain degraded.
 
 **Session and school selection.** The app logs in through
 `/WebUntis/jsonrpc_intern.do?school=<name>&m=<method>` and gets a `JSESSIONID`
